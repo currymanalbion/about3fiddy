@@ -104,6 +104,10 @@ async def send_balance_report():
         await channel.send(embed=embed)
         await asyncio.sleep(0.5)  # Small delay to avoid rate limits
 
+def nickname(user):
+    """Server nickname assigned by staff; falls back to the Discord username."""
+    return getattr(user, "nick", None) or user.name
+
 def has_economy_permission(interaction: discord.Interaction) -> bool:
     user_roles = [role.name for role in interaction.user.roles]
     return any(role_name in user_roles for role_name in ECONOMY_MANAGER_ROLES)
@@ -116,9 +120,9 @@ async def balance(interaction: discord.Interaction, user: discord.Member = None)
     target = user or interaction.user
     bal = await get_balance(target.id)
     if target == interaction.user:
-        await interaction.response.send_message(f"💰 **{target.name}**, your balance is **{bal:,} silver**.")
+        await interaction.response.send_message(f"💰 **{nickname(target)}**, your balance is **{bal:,} silver**.")
     else:
-        await interaction.response.send_message(f"💰 **{target.name}** has **{bal:,} silver**.")
+        await interaction.response.send_message(f"💰 **{nickname(target)}** has **{bal:,} silver**.")
 
 @bot.tree.command(name="give", description="Give silver")
 @app_commands.describe(user="Recipient", amount="Amount")
@@ -129,9 +133,9 @@ async def give(interaction: discord.Interaction, user: discord.Member, amount: i
     if await get_balance(interaction.user.id) < amount:
         await interaction.response.send_message("❌ Not enough silver!", ephemeral=True)
         return
-    await update_balance(interaction.user.id, interaction.user.name, -amount)
-    await update_balance(user.id, user.name, amount)
-    await interaction.response.send_message(f"✅ Gave **{amount:,} silver** to **{user.name}**!")
+    await update_balance(interaction.user.id, nickname(interaction.user), -amount)
+    await update_balance(user.id, nickname(user), amount)
+    await interaction.response.send_message(f"✅ Gave **{amount:,} silver** to **{nickname(user)}**!")
     await send_balance_report()
 
 @bot.tree.command(name="add", description="Add silver (MR only)")
@@ -143,8 +147,8 @@ async def add(interaction: discord.Interaction, user: discord.Member, amount: in
     if amount <= 0:
         await interaction.response.send_message("❌ Amount must be positive!", ephemeral=True)
         return
-    await update_balance(user.id, user.name, amount)
-    await interaction.response.send_message(f"✅ Added **{amount:,} silver** to **{user.name}**.")
+    await update_balance(user.id, nickname(user), amount)
+    await interaction.response.send_message(f"✅ Added **{amount:,} silver** to **{nickname(user)}**.")
     await send_balance_report()
 
 @bot.tree.command(name="remove", description="Remove silver (MR only)")
@@ -158,8 +162,8 @@ async def remove(interaction: discord.Interaction, user: discord.Member, amount:
         return
     current = await get_balance(user.id)
     to_remove = min(amount, current)
-    await update_balance(user.id, user.name, -to_remove)
-    await interaction.response.send_message(f"✅ Removed **{to_remove:,} silver** from **{user.name}**.")
+    await update_balance(user.id, nickname(user), -to_remove)
+    await interaction.response.send_message(f"✅ Removed **{to_remove:,} silver** from **{nickname(user)}**.")
     await send_balance_report()
 
 @bot.tree.command(name="clearbalance", description="Clear balance to 0 (MR only)")
@@ -168,8 +172,8 @@ async def clearbalance(interaction: discord.Interaction, user: discord.Member):
     if not has_economy_permission(interaction):
         await interaction.response.send_message("❌ MR only.", ephemeral=True)
         return
-    await update_balance(user.id, user.name, -await get_balance(user.id))
-    await interaction.response.send_message(f"✅ Cleared **{user.name}**'s balance to 0.")
+    await update_balance(user.id, nickname(user), -await get_balance(user.id))
+    await interaction.response.send_message(f"✅ Cleared **{nickname(user)}**'s balance to 0.")
     await send_balance_report()
 
 @bot.tree.command(name="allbalances", description="Show all balances")
@@ -229,7 +233,7 @@ async def massadd(interaction: discord.Interaction, message_link: str, amount: i
             await interaction.followup.send("❌ No users mentioned.")
             return
         for user in message.mentions:
-            await update_balance(user.id, user.name, amount)
+            await update_balance(user.id, nickname(user), amount)
         await interaction.followup.send(f"✅ Added **{amount:,} silver** to **{len(message.mentions)}** users!")
         await send_balance_report()
     except Exception as e:
@@ -261,7 +265,7 @@ async def massremove(interaction: discord.Interaction, message_link: str, amount
             current = await get_balance(user.id)
             to_remove = min(amount, current)
             if to_remove > 0:
-                await update_balance(user.id, user.name, -to_remove)
+                await update_balance(user.id, nickname(user), -to_remove)
                 removed += 1
         await interaction.followup.send(f"✅ Removed **{amount:,} silver** from **{removed}** users!")
         await send_balance_report()
@@ -290,7 +294,7 @@ async def massclear(interaction: discord.Interaction, message_link: str):
         for user in message.mentions:
             current = await get_balance(user.id)
             if current > 0:
-                await update_balance(user.id, user.name, -current)
+                await update_balance(user.id, nickname(user), -current)
                 cleared += 1
         await interaction.followup.send(f"✅ Cleared balance for **{cleared}** users.")
         await send_balance_report()
