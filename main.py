@@ -5,6 +5,8 @@ import asyncpg
 import os
 import re
 import asyncio
+import csv
+import io
 from datetime import datetime
 
 # Bot setup
@@ -342,6 +344,159 @@ async def refreshnames(interaction: discord.Interaction):
         f"✅ Updated **{updated}** of **{len(rows)}** names."
         + (f" {not_in_server} user(s) are no longer in this server and kept their old name." if not_in_server else "")
     )
+
+async def find_left_players(guild):
+    """Balance rows whose Discord user is no longer a member of this server."""
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch("SELECT user_id, username, balance FROM balances ORDER BY balance DESC")
+    left = []
+    for row in rows:
+        if guild.get_member(row["user_id"]):
+            continue
+        try:
+            await guild.fetch_member(row["user_id"])
+        except discord.NotFound:
+            left.append(row)  # Discord confirms they're not in the server
+        except discord.HTTPException:
+            pass  # Discord hiccup: never treat an unknown as "left"
+    return left
+
+def left_players_file(rows):
+    """CSV record (user_id, username, balance) so removed balances can be restored."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["user_id", "username", "balance"])
+    for row in rows:
+        writer.writerow([row["user_id"], row["username"], row["balance"]])
+    data = io.BytesIO(buf.getvalue().encode("utf-8"))
+    return discord.File(data, filename=f"removed_balances_{datetime.now().strftime('%Y-%m-%d_%H%M')}.csv")
+
+def left_players_embeds(left):
+    """Every player no longer in the server, 20 per page, with the total silver."""
+    total = sum(r["balance"] for r in left)
+    pages = []
+    total_pages = (len(left) + USERS_PER_MESSAGE - 1) // USERS_PER_MESSAGE
+    for i in range(0, len(left), USERS_PER_MESSAGE):
+        chunk = left[i:i + USERS_PER_MESSAGE]
+        desc = ""
+        for idx, row in enumerate(chunk, i + 1):
+            desc += f"`{idx:2d}.` **{row['username']}** — **{row['balance']:,} silver**\n"
+        embed = discord.Embed(
+            title=f"🚪 Players No Longer in Server (Page {i // USERS_PER_MESSAGE + 1}/{total_pages})",
+            description=desc,
+            color=0xFF5555,
+        )
+        embed.set_footer(text=f"Players: {len(left)} | Total silver: {total:,}")
+        pages.append(embed)
+    return pages
+
+class ConfirmPurgeView(discord.ui.View):
+    def __init__(self, author_id):
+        super().__init__(timeout=60)
+        self.author_id = author_id
+        self.confirmed = False
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message("❌ Only the person who ran the command can use these buttons.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Delete these balances", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.confirmed = True
+        await interaction.response.edit_message(view=None)
+        self.stop()
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(content="❎ Cancelled. Nothing was deleted.", view=None)
+        self.stop()
+
+@bot.tree.command(name="leftplayers", description="List players no longer in this server and their total silver (MR only)")
+async def leftplayers(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message("❌ Run this in your server, not in DMs.", ephemeral=True)
+        return
+    if not has_economy_permission(interaction):
+        await interaction.response.send_message("❌ MR only.", ephemeral=True)
+        return
+    await interaction.response.defer()
+    left = await find_left_players(interaction.guild)
+    if not left:
+        await interaction.followup.send("✅ Everyone in the balance list is still in this server.")
+        return
+    for embed in left_players_embeds(left):
+        await interaction.followup.send(embed=embed)
+        await asyncio.sleep(0.5)
+    total = sum(r["balance"] for r in left)
+    await interaction.followup.send(
+        f"🚪 **{len(left)}** player(s) no longer in this server, holding **{total:,} silver** in total. "
+        "Full list attached. Nothing was deleted.",
+        file=left_players_file(left),
+    )
+
+@bot.tree.command(name="purgeleft", description="List and delete balances of players no longer in this server (MR only)")
+async def purgeleft(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message("❌ Run this in your server, not in DMs.", ephemeral=True)
+        return
+    if not has_economy_permission(interaction):
+        await interaction.response.send_message("❌ MR only.", ephemeral=True)
+        return
+    await interaction.response.defer()
+
+    left = await find_left_players(interaction.guild)
+    if not left:
+        await interaction.followup.send("✅ Everyone in the balance list is still in this server. Nothing to delete.")
+        return
+
+    total = sum(r["balance"] for r in left)
+    for embed in left_players_embeds(left):
+        await interaction.followup.send(embed=embed)
+        await asyncio.sleep(0.5)
+    view = ConfirmPurgeView(interaction.user.id)
+    msg = await interaction.followup.send(
+        content=(
+            f"⚠️ **{len(left)}** player(s) no longer in this server, holding **{total:,} silver** in total.\n"
+            "Press **Delete these balances** within 60 seconds to remove them. This can't be undone, "
+            "so a record is attached and will also go to the backup channel."
+        ),
+        file=left_players_file(left), view=view, wait=True,
+    )
+
+    timed_out = await view.wait()
+    if not view.confirmed:
+        if timed_out:
+            await msg.edit(content="⌛ Timed out. Nothing was deleted.", view=None)
+        return
+
+    # Check again right before deleting, in case someone rejoined meanwhile.
+    left = await find_left_players(interaction.guild)
+    if not left:
+        await interaction.followup.send("✅ Everyone has rejoined since the preview. Nothing was deleted.")
+        return
+    ids = [r["user_id"] for r in left]
+    total = sum(r["balance"] for r in left)
+
+    channel = bot.get_channel(BALANCE_CHANNEL_ID) if BALANCE_CHANNEL_ID else None
+    if channel:
+        try:
+            await channel.send(
+                f"🗑️ **{nickname(interaction.user)}** removed balances for **{len(ids)}** player(s) no longer in the server (**{total:,} silver**). Record attached.",
+                file=left_players_file(left),
+            )
+        except discord.HTTPException:
+            pass  # The record is still attached to the reply below.
+
+    async with db_pool.acquire() as conn:
+        await conn.execute("DELETE FROM balances WHERE user_id = ANY($1::bigint[])", ids)
+
+    await interaction.followup.send(
+        f"✅ Deleted balances for **{len(ids)}** player(s) (**{total:,} silver**). Record attached.",
+        file=left_players_file(left),
+    )
+    await send_balance_report()
 
 @bot.tree.command(name="sync", description="Force sync commands (MR only)")
 async def sync(interaction: discord.Interaction):
