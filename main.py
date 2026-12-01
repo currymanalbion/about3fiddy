@@ -105,8 +105,8 @@ async def send_balance_report():
         await asyncio.sleep(0.5)  # Small delay to avoid rate limits
 
 def nickname(user):
-    """Server nickname assigned by staff; falls back to the Discord username."""
-    return getattr(user, "nick", None) or user.name
+    """Server nickname first, then global Discord display name, then username."""
+    return getattr(user, "nick", None) or getattr(user, "global_name", None) or user.name
 
 def has_economy_permission(interaction: discord.Interaction) -> bool:
     user_roles = [role.name for role in interaction.user.roles]
@@ -310,6 +310,38 @@ async def leaderboard(interaction: discord.Interaction):
     desc = "\n".join([f"`{i:2d}.` **{name}** — **{bal:,} silver**" for i, (name, bal) in enumerate(data[:10], 1)])
     embed = discord.Embed(title="🏆 Richest Players", description=desc, color=0xFFD700)
     await interaction.response.send_message(embed=embed)
+
+@bot.tree.command(name="refreshnames", description="Update saved names to current nicknames (MR only)")
+async def refreshnames(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message("❌ Run this in your server, not in DMs.", ephemeral=True)
+        return
+    if not has_economy_permission(interaction):
+        await interaction.response.send_message("❌ MR only.", ephemeral=True)
+        return
+    await interaction.response.defer()
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch("SELECT user_id, username FROM balances")
+    updated = 0
+    not_in_server = 0
+    for row in rows:
+        member = interaction.guild.get_member(row["user_id"])
+        if member is None:
+            try:
+                member = await interaction.guild.fetch_member(row["user_id"])
+            except discord.HTTPException:
+                not_in_server += 1
+                continue
+        new_name = nickname(member)
+        if new_name != row["username"]:
+            # Only the name label changes; balances are never touched here.
+            async with db_pool.acquire() as conn:
+                await conn.execute("UPDATE balances SET username = $1 WHERE user_id = $2", new_name, row["user_id"])
+            updated += 1
+    await interaction.followup.send(
+        f"✅ Updated **{updated}** of **{len(rows)}** names."
+        + (f" {not_in_server} user(s) are no longer in this server and kept their old name." if not_in_server else "")
+    )
 
 @bot.tree.command(name="sync", description="Force sync commands (MR only)")
 async def sync(interaction: discord.Interaction):
