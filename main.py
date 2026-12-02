@@ -9,6 +9,8 @@ import csv
 import io
 from datetime import datetime
 
+import dashboard_splits  # loot splits sent by the Desync Management Dashboard (see README)
+
 # Bot setup
 intents = discord.Intents.default()
 intents.message_content = True
@@ -40,6 +42,9 @@ async def on_ready():
             )
         ''')
     print("✅ Connected to PostgreSQL")
+
+    # Dashboard splits: its tables, the Confirm / Cancel buttons and the webhook message listener
+    await dashboard_splits.setup(bot, lambda: db_pool, has_economy_permission, nickname, send_balance_report)
 
     try:
         synced = await bot.tree.sync()
