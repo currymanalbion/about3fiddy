@@ -222,6 +222,31 @@ class CommandsTest(unittest.IsolatedAsyncioTestCase):
         finally:
             main.BALANCE_CHANNEL_ID, main.bot.get_channel = old
 
+    async def test_daily_backup_posts_once_per_day(self):
+        posts = []
+
+        async def send(text=None, file=None):
+            posts.append((text, file.filename, file.fp.read().decode()))
+        ch = NS(id=888, send=send)
+        old = (main.BALANCE_CHANNEL_ID, main.BACKUP_CHANNEL_ID, main.bot.get_channel)
+        main.BALANCE_CHANNEL_ID, main.BACKUP_CHANNEL_ID, main.bot.get_channel = 777, 888, lambda cid: ch if cid == 888 else None
+        try:
+            await self.run_cmd(main.add, MR, ANA, 1000, INSTANT)
+            await self.run_cmd(main.add, MR, ANA, 500, PVE)
+            self.assertTrue(await main.post_daily_backup("2026-12-02"))
+            self.assertFalse(await main.post_daily_backup("2026-12-02"))      # restarts / later checks: no second post
+            self.assertTrue(await main.post_daily_backup("2026-12-03"))       # next day: a new message
+            self.assertEqual(len(posts), 2)
+            text, name, csv_text = posts[0]
+            self.assertIn("Daily balance backup — 2026-12-02** · 1 players · **1,500 silver**", text)
+            self.assertEqual(name, "balances_2026-12-02.csv")
+            self.assertEqual(csv_text.splitlines(), ["user_id,username,balance,payable,pve_pending,pvp_pending",
+                                                     "1,ana,1500,1000,500,0"])
+            main.BACKUP_CHANNEL_ID = 0                                         # no backup channel: balance channel (777)
+            self.assertFalse(await main.post_daily_backup("2026-12-04"))      # 777 isn't reachable in this fake
+        finally:
+            main.BALANCE_CHANNEL_ID, main.BACKUP_CHANNEL_ID, main.bot.get_channel = old
+
     async def test_on_ready_runs_setup_once(self):
         calls = []
 
@@ -234,14 +259,14 @@ class CommandsTest(unittest.IsolatedAsyncioTestCase):
 
         async def sync():
             return []
-        old = (main.asyncpg.create_pool, main.dashboard_splits.setup, main.bot.tree.sync, main.BALANCE_CHANNEL_ID, main._started)
-        main.asyncpg.create_pool, main.dashboard_splits.setup, main.bot.tree.sync, main.BALANCE_CHANNEL_ID, main._started = pool, setup, sync, 0, False
+        old = (main.asyncpg.create_pool, main.dashboard_splits.setup, main.bot.tree.sync, main.BALANCE_CHANNEL_ID, main._started, main.BACKUP_CHANNEL_ID)
+        main.asyncpg.create_pool, main.dashboard_splits.setup, main.bot.tree.sync, main.BALANCE_CHANNEL_ID, main._started, main.BACKUP_CHANNEL_ID = pool, setup, sync, 0, False, 0
         try:
             await main.on_ready()
             await main.on_ready()        # a reconnect: no second pool, no second report loop
             self.assertEqual(len(calls), 2)
         finally:
-            main.asyncpg.create_pool, main.dashboard_splits.setup, main.bot.tree.sync, main.BALANCE_CHANNEL_ID, main._started = old
+            main.asyncpg.create_pool, main.dashboard_splits.setup, main.bot.tree.sync, main.BALANCE_CHANNEL_ID, main._started, main.BACKUP_CHANNEL_ID = old
             main.db_pool = self.pool
 
     async def test_error_message_instead_of_no_response(self):

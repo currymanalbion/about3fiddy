@@ -8,7 +8,8 @@ A discord.py bot that keeps each member's silver balance in PostgreSQL, with sla
 |---|---|---|
 | `DISCORD_TOKEN` | yes | The bot token |
 | `DATABASE_URL` | yes | PostgreSQL connection string |
-| `BALANCE_CHANNEL_ID` | no | Channel for the balance report (one report, edited in place after every change and every 6 hours) |
+| `BALANCE_CHANNEL_ID` | no | Channel for the balance report (one report, edited in place after every balance change and once when the bot starts) |
+| `BACKUP_CHANNEL_ID` | no | Channel for the daily balance backup (see below). Unset = the balance channel |
 | `SPLIT_CHANNEL_ID` | no | Only accept dashboard splits from the webhook in this channel (see below). Unset = any channel the bot can read |
 | `PVE_SPLIT_CHANNEL_ID` | no | The **pve Content → #split** channel: PVE splits from the dashboard get their post + thread here |
 | `PVP_SPLIT_CHANNEL_ID` | no | The **pvp Content → #split** channel: same for PVP splits |
@@ -69,6 +70,10 @@ Balances that existed before this update all count as payable.
 
 Every change is saved in `balance_history`: player, change, balance after, kind (`add`, `payout`, `give`, `correction`, `clear`, `massadd`, `mass remove`, `split`, `split edit`, `split undo`, `loot sold`, `purged`), PVE / PVP / Instant, reason (message link, split title, correction reason), who did it and when (UTC). `/history` shows the last 25.
 
+## Daily balance backup
+
+Once a day (first check after 00:00 UTC, or when the bot starts if today's is missing) the bot posts a **new** message in the backup channel (`BACKUP_CHANNEL_ID`, else the balance channel): "📦 Daily balance backup — date · players · total silver" with `balances_<date>.csv` attached (`user_id, username, balance, payable, pve_pending, pvp_pending`). These messages are never edited or deleted, so Discord keeps one snapshot per day even if the database is lost or a wrong change was made. To restore a player, look up their row in the right day's file and use `/fixbalance` (with the content type for any pending part). `bot_state` remembers the last date, so restarts don't post twice.
+
 ## Loot splits from the Desync Management Dashboard
 
 *Added 2026-12-02.* The owner's dashboard (local loot split calculator) can send a finished split to this bot. No more copying mentions and running `/massadd` once per amount.
@@ -112,11 +117,12 @@ The bot creates and updates its tables on start (no manual SQL).
 - `/remove` is the payout command: refuses more than the balance, asks above the payable part, says "💸 Paid out".
 - `/add` and `/massadd` need a content type (PVE / PVP / Instant) and ask "are you sure?" above 50,000,000.
 - New: `/fixbalance`, `/lootsold`, `/payable`, `/history`.
-- The balance report is one set of messages edited in place instead of being reposted after every change.
+- The balance report is one set of messages edited in place instead of being reposted after every change. The 6-hour timed report is gone: every balance change already refreshes it, and it's refreshed once when the bot starts.
+- New **daily balance backup**: one new message per day with a CSV of every balance (see above), so Discord still holds a history.
 
 **Files**
 - `ledger.py` (new): every balance change (balance, PVE / PVP pending, history); used by the commands and dashboard splits.
-- `main.py`: commands rebuilt on `ledger.py` (same names and options, plus the new ones above), report edited in place (`bot_state` remembers its message ids), error handler, run-once setup.
+- `main.py`: commands rebuilt on `ledger.py` (same names and options, plus the new ones above), report edited in place (`bot_state` remembers its message ids), daily backup post, error handler, run-once setup.
 - `requirements.txt`: pinned `discord.py==2.7.1`, `asyncpg==0.32.0`.
 - New tables (created on start): `balance_pending`, `balance_history`, `bot_state`.
 

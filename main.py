@@ -8,7 +8,7 @@ import asyncio
 import csv
 import io
 import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 
 import dashboard_splits  # loot splits sent by the Desync Management Dashboard (see README)
 import ledger            # every balance change: balance, PVE / PVP pending, history (see README)
@@ -26,6 +26,9 @@ BALANCE_CHANNEL_ID = int(os.getenv("BALANCE_CHANNEL_ID", 0))
 USERS_PER_MESSAGE = 20
 ADD_CONFIRM_ABOVE = 50_000_000      # /add and /massadd ask "are you sure?" above this amount
 REPORT_STATE_KEY = "balance_report"  # bot_state: "<channel id>:<message id>,<message id>,..."
+BACKUP_CHANNEL_ID = int(os.getenv("BACKUP_CHANNEL_ID", 0) or 0)  # daily backup; empty = the balance channel
+BACKUP_STATE_KEY = "daily_backup"    # bot_state: UTC date of the last daily backup
+BACKUP_CHECK_SECONDS = 1800          # look every 30 min whether today's backup was posted
 
 CONTENT_CHOICES = [app_commands.Choice(name="PVE", value="pve"), app_commands.Choice(name="PVP", value="pvp"),
                    app_commands.Choice(name="Instant (other services, payable now)", value="instant")]
@@ -57,17 +60,22 @@ async def on_ready():
     except Exception as e:
         print(e)
 
-    if BALANCE_CHANNEL_ID:
-        bot.loop.create_task(balance_report_task())
+    # No timed report: every balance change refreshes the one report. Refresh once at startup so it's current after a restart.
+    try:
+        await send_balance_report()
+    except Exception:
+        traceback.print_exc()
 
-async def balance_report_task():
-    await bot.wait_until_ready()
+    if BACKUP_CHANNEL_ID or BALANCE_CHANNEL_ID:
+        bot.loop.create_task(daily_backup_task())
+
+async def daily_backup_task():
     while True:
         try:
-            await send_balance_report()
+            await post_daily_backup()
         except Exception:
             traceback.print_exc()
-        await asyncio.sleep(6 * 3600)  # Every 6 hours
+        await asyncio.sleep(BACKUP_CHECK_SECONDS)
 
 @bot.tree.error
 async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
@@ -160,6 +168,37 @@ async def send_balance_report():
             await asyncio.sleep(0.5)
         async with db_pool.acquire() as conn:
             await ledger.set_state(conn, REPORT_STATE_KEY, f"{channel.id}:" + ",".join(map(str, new_ids)))
+
+def backup_file(rows, day):
+    """CSV of every balance, enough to rebuild the database by hand."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["user_id", "username", "balance", "payable", "pve_pending", "pvp_pending"])
+    for r in rows:
+        writer.writerow([r["user_id"], r["username"], r["balance"], r["payable"], r["pve"], r["pvp"]])
+    return discord.File(io.BytesIO(buf.getvalue().encode("utf-8")), filename=f"balances_{day}.csv")
+
+async def post_daily_backup(today=None):
+    """Post ONE new balance snapshot per UTC day (never edited or deleted), so Discord keeps a daily history
+    even if the database is lost. Returns True when it posted."""
+    channel_id = BACKUP_CHANNEL_ID or BALANCE_CHANNEL_ID
+    channel = bot.get_channel(channel_id) if channel_id else None
+    if not channel:
+        return False
+    today = today or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    async with db_pool.acquire() as conn:
+        if await ledger.get_state(conn, BACKUP_STATE_KEY) == today:
+            return False
+    rows = await get_all_balances()
+    total = sum(r["balance"] for r in rows)
+    await channel.send(
+        f"📦 **Daily balance backup — {today}** · {len(rows)} players · **{total:,} silver** in total. "
+        "Full list attached (user id, name, balance, payable, PVE / PVP pending).",
+        file=backup_file(rows, today),
+    )
+    async with db_pool.acquire() as conn:
+        await ledger.set_state(conn, BACKUP_STATE_KEY, today)
+    return True
 
 async def request_report():
     """Refresh the report a moment after a change (several quick changes = one refresh)."""
