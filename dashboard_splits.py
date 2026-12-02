@@ -389,17 +389,18 @@ async def undo(interaction):
     if not _ctx["is_manager"](interaction):
         await interaction.response.send_message("❌ MR only.", ephemeral=True)
         return
+    await interaction.response.defer(ephemeral=True, thinking=True)   # answer Discord within its 3 s, then look it up
     async with _ctx["get_pool"]().acquire() as conn:
         row = await conn.fetchrow("SELECT * FROM dashboard_splits WHERE result_message_id = $1", interaction.message.id)
         old = await _old_credits(conn, row["split_key"]) if row else {}
     if row is None or not old:
-        await interaction.response.send_message("Nothing to undo: this split has no credited silver (already undone, or a newer "
-                                                "credit message has the Undo button).", ephemeral=True)
+        await interaction.followup.send("Nothing to undo: this split has no credited silver (already undone, or a newer "
+                                        "credit message has the Undo button).", ephemeral=True)
         return
-    await interaction.response.send_message(
+    await interaction.followup.send(
         f"Take back **{fmt(sum(old.values()))}** silver from **{len(old)}** users credited by **{row['note'] or 'this split'}**?\n"
         "Afterwards fix the split in the dashboard and send it again: it gets a fresh preview and is credited from scratch.",
-        view=UndoConfirmView(row["split_key"], interaction.message.id), ephemeral=True)
+        view=UndoConfirmView(row["split_key"], interaction.message.id), ephemeral=True, wait=True)
 
 
 async def do_undo(interaction, key, result_message_id):
@@ -409,12 +410,15 @@ async def do_undo(interaction, key, result_message_id):
     if not _ctx["is_manager"](interaction):
         await interaction.response.send_message("❌ MR only.", ephemeral=True)
         return
+    # Answer Discord first: it drops a reply that comes after 3 s, and taking silver back from many players can take
+    # longer (that once stopped the undo note and the balance report refresh after the silver was already taken back).
+    await interaction.response.defer()
     taken, short = [], []
     async with _ctx["get_pool"]().acquire() as conn:
         async with conn.transaction():
             row = await conn.fetchrow("SELECT * FROM dashboard_splits WHERE split_key = $1 FOR UPDATE", key)
             if row is None or row["result_message_id"] != result_message_id:
-                await interaction.response.edit_message(content="❌ Already undone, or the split changed since. Nothing was taken back.", view=None)
+                await interaction.edit_original_response(content="❌ Already undone, or the split changed since. Nothing was taken back.", view=None)
                 return
             content = _content(parse_payload(row["payload"])) if row["payload"] else "instant"
             by = (interaction.user.id, nickname(interaction.user))
@@ -428,7 +432,7 @@ async def do_undo(interaction, key, result_message_id):
             await conn.execute("DELETE FROM dashboard_split_credits WHERE split_key = $1", key)
             await conn.execute("""UPDATE dashboard_splits SET credited_at = NULL, credited_by = NULL, preview_message_id = NULL,
                                   result_message_id = NULL, result_channel_id = NULL WHERE split_key = $1""", key)
-    await interaction.response.edit_message(content="↩️ Done.", view=None)
+    await interaction.edit_original_response(content="↩️ Done.", view=None)
     await _drop_buttons(interaction.guild, row["result_channel_id"], result_message_id)
     lines = [f"↩️ **Undid this split** ({nickname(interaction.user)}): took back **{fmt(sum(r for _, r in taken))}** silver "
              f"from **{len(taken)}** users. Fix it in the dashboard and send it again to credit the right people."]

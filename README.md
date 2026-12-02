@@ -132,6 +132,8 @@ The bot creates and updates its tables on start (no manual SQL).
 - `split_logic.py` (new): pure logic: reading `split.json`, matching players to members, the main post text, computing what changes, message chunking.
 - `main.py`: calls `dashboard_splits.setup(...)` in `on_ready` after the database pool exists.
 - New tables: `dashboard_splits` (one row per split: the split itself, its newest preview, its post and thread, who confirmed, when, the message with Undo credit; missing columns are added on start) and `dashboard_split_credits` (what each user got from each split, which is how re-sends credit only the difference).
+- Fix (later the same day): **Yes, take it back** now answers Discord before taking the silver back. Discord drops a reply that comes after 3 seconds, and undoing a split with many players took longer: the silver was taken back, but the "↩️ Undid this split" note and the balance report refresh were skipped, and a second press said "Already undone". **Undo credit** answers first too.
+
 ## Tests
 
 `tests/`: `test_split_logic.py`, `test_ledger.py` (payable / pending rules; database functions incl. two `/give` at once), `test_commands.py` (the commands with a fake Discord) and `test_dashboard_flow.py` (post + thread, confirm, edited re-send, undo + corrected re-send, replaced preview, reply fallback).

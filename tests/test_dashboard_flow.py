@@ -119,15 +119,28 @@ class FakeInteraction:
         self.sent, self.ephemeral = [], []
         self.response = NS(defer=self._defer, send_message=self._send, edit_message=self._edit)
         self.followup = NS(send=self._follow)
+        self.deferred = False
 
-    async def _defer(self):
-        pass
+    def _answer(self):
+        # like Discord: one direct answer per click (after defer, only followup / edit_original_response work)
+        if self.deferred:
+            raise AssertionError("interaction already answered (deferred)")
+
+    async def _defer(self, ephemeral=False, thinking=False):
+        self._answer()
+        self.deferred = True
+
+    async def edit_original_response(self, content=None, view=None):
+        assert self.deferred, "edit_original_response before defer"
+        self.edited = content
 
     async def _send(self, text, ephemeral=False, view=None):
+        self._answer()
         self.ephemeral.append(text)
         self.prompt_view = view
 
     async def _edit(self, content=None, embed=None, view=None):
+        self._answer()
         if content is not None:
             self.edited = content
             return
@@ -135,6 +148,8 @@ class FakeInteraction:
 
     async def _follow(self, text, ephemeral=False, allowed_mentions=None, view=None, wait=False):
         (self.ephemeral if ephemeral else self.sent).append(text)
+        if ephemeral:
+            self.prompt_view = view
         if not ephemeral:   # a real public message in the channel (Confirm's result carries Undo credit)
             return await self.channel.send(text, view=view, allowed_mentions=allowed_mentions)
 
@@ -269,6 +284,8 @@ class DashboardFlowTest(unittest.IsolatedAsyncioTestCase):
         # Yes -> everything taken back (never below 0), split reset, button gone, note in the thread, report refreshed
         yes = FakeInteraction(result, CY)
         await ds.do_undo(yes, "u", result.id)
+        self.assertTrue(yes.deferred)                                 # answered Discord before the slow part
+        self.assertEqual(yes.edited, "↩️ Done.")
         self.assertEqual(await self.bal(), {1: 0, 2: 0})
         self.assertEqual(await self.credits("u"), {})
         self.assertEqual(await pgtest.pending(self.pool), {})
