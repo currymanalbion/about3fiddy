@@ -19,6 +19,7 @@ except ImportError:  # pragma: no cover
 
 IDS = itertools.count(1000)
 PVE_CH = 500
+AVA_CH = 600
 
 
 def member(i, name, nick=None):
@@ -159,12 +160,13 @@ class DashboardFlowTest(unittest.IsolatedAsyncioTestCase):
         async def report():
             self.reports.append(1)
         ds._ctx.clear()
-        ds.CONTENT_CHANNELS.update(pve=PVE_CH, pvp=0)
+        ds.CONTENT_CHANNELS.update(pve=PVE_CH, pvp=0, ava=AVA_CH)
         bot = NS(add_view=lambda v: None, add_listener=lambda f, n: None)
         await ds.setup(bot, lambda: self.pool, lambda i: any(r.name == "MR" for r in i.user.roles),
                        lambda u: getattr(u, "nick", None) or u.name, report)
         self.guild = FakeGuild()
         self.inbox, self.pve = FakeChannel(self.guild, 50), FakeChannel(self.guild, PVE_CH)
+        self.ava = FakeChannel(self.guild, AVA_CH)
 
     async def asyncTearDown(self):
         await self.pool.close()
@@ -329,6 +331,17 @@ class DashboardFlowTest(unittest.IsolatedAsyncioTestCase):
         await ds.confirm(i)
         self.assertIn("Main split — <@1> <@2> — 900,000", i.sent[0])
         self.assertEqual(await pgtest.pending(self.pool), {})
+
+    async def test_ava_posts_in_its_channel_and_counts_as_pve(self):
+        src = FakeMessage(80, self.inbox, self.guild, split(key="a", ctype="ava"))
+        await ds.on_message(src)
+        self.assertEqual(self.pve.messages, {})                          # not the PVE channel
+        post = next(iter(self.ava.messages.values()))
+        self.assertTrue(post.content.startswith("AVA #2 - AFTER RESET - 12/1"))
+        prev = self.thread_msgs(post.thread)[-1]
+        await ds.confirm(FakeInteraction(prev, CY))
+        self.assertEqual(await self.bal(), {1: 1800000, 2: 900000})
+        self.assertEqual(await pgtest.pending(self.pool), {(1, "pve"): 1800000, (2, "pve"): 900000})   # PVE pending
 
     async def test_pvp_channel_not_set_falls_back(self):
         src = FakeMessage(70, self.inbox, self.guild, split(key="p", ctype="pvp"))

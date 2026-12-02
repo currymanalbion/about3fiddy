@@ -66,8 +66,10 @@ class SplitLogicTest(unittest.TestCase):
     def test_content_type_title_and_post(self):
         s = parse_payload(payload(contentType="PVP", title="  AVA #2 -  AFTER RESET ", breakdown="**Loot split**"))
         self.assertEqual((s["contentType"], s["title"], s["breakdown"]), ("pvp", "AVA #2 - AFTER RESET", "**Loot split**"))
-        s = parse_payload(payload(contentType="ava"))
-        self.assertEqual((s["contentType"], s["title"]), ("", "Example"))          # unknown type ignored, title falls back to note
+        s = parse_payload(payload(contentType="AVA", map=450000))
+        self.assertEqual((s["contentType"], s["map"]), ("ava", 450000))             # Avalonian dungeons: own channel
+        s = parse_payload(payload(contentType="gvg"))
+        self.assertEqual((s["contentType"], s["title"], s["map"]), ("", "Example", 0))   # unknown type ignored, title falls back to note
         self.assertEqual(parse_payload(json.dumps(s))["payouts"], s["payouts"])      # what the bot stores reads back the same
         self.assertEqual(post_text("AVA", s["payouts"] + [{"name": "Ghost", "username": "", "id": None, "amount": 1}], MEMBERS),
                          "AVA\n\n<@1> <@111111111111111111> Ghost")

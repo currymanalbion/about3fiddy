@@ -3,13 +3,15 @@
 How it works:
 1. The dashboard posts a message through a channel webhook (the "inbox" channel) with a `split.json` attachment
    (format in split_logic.py) and the loot screenshots.
-2. If the split says PVE or PVP and that #split channel is set (PVE_SPLIT_CHANNEL_ID / PVP_SPLIT_CHANNEL_ID), the bot
+2. If the split says PVE, PVP or AVA and that #split channel is set (PVE_SPLIT_CHANNEL_ID / PVP_SPLIT_CHANNEL_ID /
+   AVA_SPLIT_CHANNEL_ID), the bot
    posts the owner's format there:
      - main post: the content title, then @mentions of everyone paid (this pings them)
      - a thread on that post (same name) with the loot screenshots, the split breakdown and a preview with
        Confirm credit / Cancel buttons.
    Otherwise the preview is a reply to the webhook message.
 3. Someone with an economy-manager role (MR) presses Confirm: balances are credited ("✅ Added X silver to N users!").
+   PVE and AVA silver is PVE pending, PVP silver PVP pending (until /lootsold); a split with no type is payable at once.
 4. If the same split is edited in the dashboard and sent again, the same post is updated (mentions edited, no new
    pings), the new breakdown and preview go in the same thread, and confirming credits only the difference.
 
@@ -23,12 +25,13 @@ import os
 import discord
 
 import ledger
-from split_logic import chunk_lines, compute_changes, fmt, match_member, parse_payload, post_text, resolve_payouts
+from split_logic import LABEL, LEDGER_CONTENT, chunk_lines, compute_changes, fmt, match_member, parse_payload, post_text, resolve_payouts
 
 SPLIT_CHANNEL_ID = int(os.getenv("SPLIT_CHANNEL_ID", 0) or 0)   # optional: only accept dashboard webhooks in this channel
 CONTENT_CHANNELS = {                                             # where the post + thread go, per content type
     "pve": int(os.getenv("PVE_SPLIT_CHANNEL_ID", 0) or 0),
     "pvp": int(os.getenv("PVP_SPLIT_CHANNEL_ID", 0) or 0),
+    "ava": int(os.getenv("AVA_SPLIT_CHANNEL_ID", 0) or 0),
 }
 MAX_FILE = 256 * 1024
 NO_PINGS = discord.AllowedMentions.none()
@@ -65,8 +68,9 @@ async def setup(bot, get_pool, is_manager, nickname, after_credit):
 
 
 def _content(split):
-    """The ledger content type of a split: pve / pvp (pending until /lootsold) or instant when the dashboard set none."""
-    return split.get("contentType") or "instant"
+    """The ledger content type of a split: pve / pvp (pending until /lootsold; AVA counts as pve) or instant when the
+    dashboard set none."""
+    return LEDGER_CONTENT.get(split.get("contentType") or "", "instant")
 
 
 def _split_attachment(message):
@@ -156,7 +160,7 @@ def _preview_embed(split, amounts, who, missing, changes, old, members):
 
 
 async def _post_and_thread(guild, split, row, members):
-    """The owner's format: main post (title + mentions) in the PVE/PVP #split channel and a thread on it.
+    """The owner's format: main post (title + mentions) in the PVE / PVP / AVA #split channel and a thread on it.
     A re-sent split reuses its post (mentions edited, no new pings) and thread. -> (thread, post); (None, None) when
     the split has no content type or that channel isn't set."""
     cid = CONTENT_CHANNELS.get(split["contentType"])
@@ -184,7 +188,7 @@ async def _post_and_thread(guild, split, row, members):
             return thread, post
     channel = await _channel(guild, cid)
     if channel is None:
-        raise ValueError(f"the {split['contentType'].upper()} split channel ({cid}) wasn't found")
+        raise ValueError(f"the {LABEL[split['contentType']]} split channel ({cid}) wasn't found")
     if isinstance(channel, discord.ForumChannel):
         made = await channel.create_thread(name=split["title"], content=head, allowed_mentions=USER_PINGS)
         thread, post = made.thread, made.message
@@ -307,7 +311,7 @@ async def confirm(interaction):
             for uid, a, b, d in compute_changes(amounts, old):
                 m = who.get(uid)
                 name = nickname(m) if m is not None else None
-                if d > 0:   # PVE / PVP silver stays pending until /lootsold; untyped splits are payable right away
+                if d > 0:   # PVE / AVA / PVP silver stays pending until /lootsold; untyped splits are payable right away
                     await ledger.credit(conn, uid, name, d, content, "split", split["title"], by)
                     real = d
                 else:       # edited split: take that type's pending silver first, never below 0 (same as /remove)

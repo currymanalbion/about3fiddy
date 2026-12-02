@@ -5,10 +5,11 @@ The dashboard posts a message through a channel webhook with a `split.json` atta
     {
       "type": "desync-split", "version": 1,
       "key": "<dashboard install id>-<split id>",      # same key when an edited split is sent again
-      "note": "Example dungeon", "taxPct": 20, "loot": 7500000, "silver": 700000,
+      "note": "Example dungeon", "taxPct": 20, "loot": 7500000, "silver": 700000, "map": 450000,   # map: optional, display only
       "parts":   [{"name": "Main split", "perPlayer": 900000, "players": [PLAYER, ...]}, ...],
       "payouts": [{"name": "curryman", "username": "currymanrust", "id": "123..." | null, "amount": 1800000}, ...],
-      "contentType": "pve" | "pvp" | "",                # optional: which #split channel gets the post
+      "contentType": "pve" | "pvp" | "ava" | "",        # optional: which #split channel gets the post (ava = Avalonian
+                                                        # dungeons: own channel, its silver counts as PVE pending)
       "title": "AVA #2 - AFTER RESET - 12/1",           # optional: post text + thread name (falls back to note)
       "breakdown": "**Loot split** Loot 12,800,000 ..."  # optional: the dashboard's summary, posted in the thread
     }
@@ -18,7 +19,9 @@ PLAYER = {"name": display name, "username": Discord username or "", "id": Discor
 """
 import json
 
-CONTENT_TYPES = ("pve", "pvp")
+CONTENT_TYPES = ("pve", "pvp", "ava")
+LEDGER_CONTENT = {"pve": "pve", "pvp": "pvp", "ava": "pve"}   # owner's choice: AVA silver is PVE pending (/lootsold pve)
+LABEL = {"pve": "PVE", "pvp": "PVP", "ava": "AVA"}
 SPLIT_TYPE = "desync-split"
 MAX_PLAYERS = 300
 MAX_AMOUNT = 2_000_000_000          # balances.balance is a PostgreSQL INTEGER
@@ -79,7 +82,8 @@ def parse_payload(raw):
     note = str(d.get("note") or "").strip()[:120]
     ctype = str(d.get("contentType") or "").strip().lower()
     return {"type": SPLIT_TYPE, "version": 1, "key": key, "note": note,   # type/version kept: the bot stores and re-reads it "taxPct": d.get("taxPct"),
-            "loot": _amount(d.get("loot") or 0), "silver": _amount(d.get("silver") or 0), "parts": parts, "payouts": payouts,
+            "loot": _amount(d.get("loot") or 0), "silver": _amount(d.get("silver") or 0), "map": _amount(d.get("map") or 0),
+            "parts": parts, "payouts": payouts,
             "contentType": ctype if ctype in CONTENT_TYPES else "",
             "title": (" ".join(str(d.get("title") or "").split()) or note or "Loot split")[:100],
             "breakdown": str(d.get("breakdown") or "")[:6000]}

@@ -13,6 +13,7 @@ A discord.py bot that keeps each member's silver balance in PostgreSQL, with sla
 | `SPLIT_CHANNEL_ID` | no | Only accept dashboard splits from the webhook in this channel (see below). Unset = any channel the bot can read |
 | `PVE_SPLIT_CHANNEL_ID` | no | The **pve Content → #split** channel: PVE splits from the dashboard get their post + thread here |
 | `PVP_SPLIT_CHANNEL_ID` | no | The **pvp Content → #split** channel: same for PVP splits |
+| `AVA_SPLIT_CHANNEL_ID` | no | The **AVA (Avalonian dungeons) #split** channel: same for AVA splits. Their silver counts as **PVE pending** (made payable by `/lootsold pve`) |
 
 In the Discord Developer Portal the bot needs the **Server Members** and **Message Content** intents (both already used). Install with `pip install -r requirements.txt` (versions are pinned so a rebuild can't pull a breaking update), run `python main.py`. All commands work in the server only (not in DMs).
 
@@ -47,7 +48,7 @@ Mass commands only count users really mentioned in the message text: bots and so
 - **PVE pending**: PVE silver credited after the last `/lootsold pve`.
 - **PVP pending**: PVP silver credited after the last `/lootsold pvp`.
 
-Where silver lands: dashboard splits use their Content (PVE / PVP; a split sent without one counts as Instant), `/add` and `/massadd` ask for PVE / PVP / Instant, `/fixbalance` raises as Instant unless you pick a type. Payouts take payable silver first; undoing or correcting a PVE / PVP credit takes that type's pending silver first.
+Where silver lands: dashboard splits use their Content (PVE / PVP; AVA counts as PVE; a split sent without one counts as Instant), `/add` and `/massadd` ask for PVE / PVP / Instant, `/fixbalance` raises as Instant unless you pick a type. Payouts take payable silver first; undoing or correcting a PVE / PVP credit takes that type's pending silver first.
 
 **Payout day:** `/payable` → pay each player in game → `/remove @player amount`. When the PVE loot is sold: `/lootsold pve` (PVP: `/lootsold pvp`). The balance report shows e.g. `R3FLEX — 3,072,000 silver (1,000,000 payable · PVE pending 1,572,000 · PVP pending 500,000)`; players with everything payable just show the total.
 
@@ -79,13 +80,13 @@ Once a day (first check after 00:00 UTC, or when the bot starts if today's is mi
 *Added 2026-12-02.* The owner's dashboard (local loot split calculator) can send a finished split to this bot. No more copying mentions and running `/massadd` once per amount.
 
 **How it works**
-1. In the dashboard pick **Content** (PVE / PVP), type the **content title** (e.g. `AVA #2 - AFTER RESET - 12/1`), add the loot screenshots, then **Record & send to bot** (or **Send to bot** on a recorded split). It posts a short message through a **channel webhook** (the "inbox" channel) with the screenshots and a `split.json` file with exactly who gets what.
+1. In the dashboard pick **Content** (PVE / PVP / AVA; for PVE and AVA a **map price** can be taken off before dividing), type the **content title** (e.g. `AVA #2 - AFTER RESET - 12/1`), add the loot screenshots, then **Record & send to bot** (or **Send to bot** on a recorded split). It posts a short message through a **channel webhook** (the "inbox" channel) with the screenshots and a `split.json` file with exactly who gets what.
 2. The bot does the owner's usual format:
-   - **Main post** in the pve Content or pvp Content **#split** channel: the content title, a blank line, then everyone who gets paid as real **@mentions** (this pings them).
-   - A **thread** on that post with the same name, holding the **loot screenshots**, the **split breakdown** (`Loot … − 20% processing fee = …`, silver bags, `… ÷ N players = … each`) and a **preview** with **Confirm credit** / **Cancel**.
+   - **Main post** in the pve Content, pvp Content or AVA **#split** channel: the content title, a blank line, then everyone who gets paid as real **@mentions** (this pings them).
+   - A **thread** on that post with the same name, holding the **loot screenshots**, the **split breakdown** (`Loot … − 20% processing fee = …`, silver bags, the map price if any, `… ÷ N players = … each`) and a **preview** with **Confirm credit** / **Cancel**.
    - A short reply in the inbox channel links to the thread.
    The preview lists each part (Main split, Party change 1, …) with its players and amount, the total to credit, and anyone it couldn't find in the server. Players are matched by **Discord ID**, then **username**, then an unambiguous nickname.
-3. Someone with the **MR** role presses **Confirm credit** in the thread. Balances are added (like `/add` with the split's PVE / PVP type, so it's pending until `/lootsold`), the bot posts "✅ Added **X** silver to **N** users!" and the balance report is refreshed. **Cancel** credits nothing.
+3. Someone with the **MR** role presses **Confirm credit** in the thread. Balances are added (like `/add` with the split's PVE / PVP type, AVA as PVE, so it's pending until `/lootsold`), the bot posts "✅ Added **X** silver to **N** users!" and the balance report is refreshed. **Cancel** credits nothing.
 4. **Edited splits:** if the split is changed in the dashboard and sent again, the bot edits the same main post's mentions (an edit doesn't ping again) and posts the new pictures, breakdown and preview in the same thread. The preview shows only the differences (e.g. `+100,000 curryman`, `−400,000 eve`) and Confirm applies just those (the players whose amount changed are mentioned). A player removed from the split loses what they got from it (never below 0, like `/remove`). Confirming the same split twice does nothing; the older preview loses its buttons and can't be confirmed.
 
 5. **Undo credit** (a red button on the "✅ Added …" message, MR only): for when the wrong people were credited, too many were added, someone was forgotten or the completely wrong list was sent. It first asks privately "Take back X silver from N users?"; **Yes, take it back** removes everything that split credited (never below 0, like `/remove`; anyone who already spent it is listed), posts "↩️ Undid this split" in the thread and refreshes the balance report. The split is then reset: fix it in the dashboard (**Edit** → **Save & send to bot**) and the bot posts a fresh preview in the same thread, credited from scratch. Old previews can't be confirmed after an undo, and only the newest "✅ Added …" message has the button.
@@ -98,8 +99,8 @@ Unknown players are listed and **not** credited. Fix their username in the dashb
 **Setup (once)**
 1. Pick an **inbox** channel for the webhook (an officers-only channel is best; the bot must be able to read it): **Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL**.
 2. Paste it in the dashboard: **Loot Split → Discord bot → Save**, then **Send test**.
-3. Set `PVE_SPLIT_CHANNEL_ID` and `PVP_SPLIT_CHANNEL_ID` to the IDs of the two #split channels (Developer Mode on → right-click the channel → Copy Channel ID) and restart the bot.
-4. In those two channels the bot needs: View Channel, Send Messages, **Create Public Threads**, **Send Messages in Threads**, **Attach Files**, Embed Links, Read Message History.
+3. Set `PVE_SPLIT_CHANNEL_ID`, `PVP_SPLIT_CHANNEL_ID` and `AVA_SPLIT_CHANNEL_ID` to the IDs of the #split channels (Developer Mode on → right-click the channel → Copy Channel ID) and restart the bot.
+4. In those channels the bot needs: View Channel, Send Messages, **Create Public Threads**, **Send Messages in Threads**, **Attach Files**, Embed Links, Read Message History.
 5. Optional: set `SPLIT_CHANNEL_ID` to the inbox channel's ID so splits are only accepted from there.
 
 The bot creates and updates its tables on start (no manual SQL).
@@ -147,7 +148,7 @@ Without `TEST_DATABASE_URL` they're skipped and only the pure logic tests run.
 {
   "type": "desync-split", "version": 1,
   "key": "<dashboard install id>-<split id>",
-  "note": "Example dungeon", "taxPct": 20, "loot": 7500000, "silver": 700000,
+  "note": "Example dungeon", "taxPct": 20, "loot": 7500000, "silver": 700000, "map": 450000,
   "parts":   [{"name": "Main split", "perPlayer": 900000,
                "players": [{"name": "curryman", "username": "currymanrust", "id": null}]}],
   "payouts": [{"name": "curryman", "username": "currymanrust", "id": null, "amount": 1800000}],
@@ -156,4 +157,4 @@ Without `TEST_DATABASE_URL` they're skipped and only the pure logic tests run.
   "breakdown": "**Loot split**\nLoot 12,800,000 − 20% processing fee = 10,240,000\n..."
 }
 ```
-`payouts` is what gets credited (each player's total for the split); `parts` is only shown. `contentType` (`pve` / `pvp`, optional) picks the #split channel, `title` is the post text and thread name (falls back to `note`), `breakdown` is posted in the thread. Pictures come as the webhook message's other attachments (up to 9). The same `key` means the same split (a re-send after an edit).
+`payouts` is what gets credited (each player's total for the split); `parts` is only shown. `contentType` (`pve` / `pvp` / `ava`, optional) picks the #split channel (and the pending type: `ava` counts as `pve`), `map` (optional) is the dungeon map price already taken off the payouts (shown only), `title` is the post text and thread name (falls back to `note`), `breakdown` is posted in the thread. Pictures come as the webhook message's other attachments (up to 9). The same `key` means the same split (a re-send after an edit).
