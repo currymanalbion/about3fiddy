@@ -1,2 +1,2 @@
-discord.py
-asyncpg
+discord.py==2.7.1
+asyncpg==0.32.0

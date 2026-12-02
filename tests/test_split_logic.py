@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace as M
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from split_logic import chunk_lines, compute_changes, match_member, parse_payload, resolve_payouts  # noqa: E402
+from split_logic import chunk_lines, compute_changes, match_member, parse_payload, post_text, resolve_payouts  # noqa: E402
 
 
 def payload(**kw):
@@ -62,6 +62,15 @@ class SplitLogicTest(unittest.TestCase):
         out = chunk_lines(["a" * 1500, "b" * 600, "c" * 10], limit=2000)
         self.assertEqual([len(x) for x in out], [1500, 611])
         self.assertTrue(all(len(x) <= 2000 for x in chunk_lines(["x" * 5000])))
+
+    def test_content_type_title_and_post(self):
+        s = parse_payload(payload(contentType="PVP", title="  AVA #2 -  AFTER RESET ", breakdown="**Loot split**"))
+        self.assertEqual((s["contentType"], s["title"], s["breakdown"]), ("pvp", "AVA #2 - AFTER RESET", "**Loot split**"))
+        s = parse_payload(payload(contentType="ava"))
+        self.assertEqual((s["contentType"], s["title"]), ("", "Example"))          # unknown type ignored, title falls back to note
+        self.assertEqual(parse_payload(json.dumps(s))["payouts"], s["payouts"])      # what the bot stores reads back the same
+        self.assertEqual(post_text("AVA", s["payouts"] + [{"name": "Ghost", "username": "", "id": None, "amount": 1}], MEMBERS),
+                         "AVA\n\n<@1> <@111111111111111111> Ghost")
 
 
 if __name__ == "__main__":

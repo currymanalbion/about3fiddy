@@ -7,7 +7,10 @@ The dashboard posts a message through a channel webhook with a `split.json` atta
       "key": "<dashboard install id>-<split id>",      # same key when an edited split is sent again
       "note": "Example dungeon", "taxPct": 20, "loot": 7500000, "silver": 700000,
       "parts":   [{"name": "Main split", "perPlayer": 900000, "players": [PLAYER, ...]}, ...],
-      "payouts": [{"name": "curryman", "username": "currymanrust", "id": "123..." | null, "amount": 1800000}, ...]
+      "payouts": [{"name": "curryman", "username": "currymanrust", "id": "123..." | null, "amount": 1800000}, ...],
+      "contentType": "pve" | "pvp" | "",                # optional: which #split channel gets the post
+      "title": "AVA #2 - AFTER RESET - 12/1",           # optional: post text + thread name (falls back to note)
+      "breakdown": "**Loot split** Loot 12,800,000 ..."  # optional: the dashboard's summary, posted in the thread
     }
 
 PLAYER = {"name": display name, "username": Discord username or "", "id": Discord user id or null}.
@@ -15,6 +18,7 @@ PLAYER = {"name": display name, "username": Discord username or "", "id": Discor
 """
 import json
 
+CONTENT_TYPES = ("pve", "pvp")
 SPLIT_TYPE = "desync-split"
 MAX_PLAYERS = 300
 MAX_AMOUNT = 2_000_000_000          # balances.balance is a PostgreSQL INTEGER
@@ -72,8 +76,13 @@ def parse_payload(raw):
             continue
         parts.append({"name": str(part.get("name") or "Split")[:60], "perPlayer": _amount(part.get("perPlayer") or 0),
                       "players": [_player(p) for p in (part.get("players") or [])][:MAX_PLAYERS]})
-    return {"key": key, "note": str(d.get("note") or "")[:120], "taxPct": d.get("taxPct"),
-            "loot": _amount(d.get("loot") or 0), "silver": _amount(d.get("silver") or 0), "parts": parts, "payouts": payouts}
+    note = str(d.get("note") or "").strip()[:120]
+    ctype = str(d.get("contentType") or "").strip().lower()
+    return {"type": SPLIT_TYPE, "version": 1, "key": key, "note": note,   # type/version kept: the bot stores and re-reads it "taxPct": d.get("taxPct"),
+            "loot": _amount(d.get("loot") or 0), "silver": _amount(d.get("silver") or 0), "parts": parts, "payouts": payouts,
+            "contentType": ctype if ctype in CONTENT_TYPES else "",
+            "title": (" ".join(str(d.get("title") or "").split()) or note or "Loot split")[:100],
+            "breakdown": str(d.get("breakdown") or "")[:6000]}
 
 
 def _norm(s):
@@ -112,6 +121,20 @@ def resolve_payouts(payouts, members):
         amounts[m.id] = amounts.get(m.id, 0) + p["amount"]
         who[m.id] = m
     return amounts, who, missing
+
+
+def post_text(title, payouts, members):
+    """The main post in the #split channel: the content title, a blank line, then everyone who gets paid
+    (<@id> for members found, plain name for anyone not found)."""
+    members = list(members)
+    seen, tags = set(), []
+    for p in payouts:
+        m = match_member(p, members)
+        tag = f"<@{m.id}>" if m is not None else p["name"]
+        if tag not in seen:
+            seen.add(tag)
+            tags.append(tag)
+    return f"{title}\n\n" + " ".join(tags)
 
 
 def compute_changes(new, old):
