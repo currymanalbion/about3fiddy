@@ -18,6 +18,7 @@
 
   <nav class="views" aria-label="Pages">
     <button class="chip on" data-view="shop">Shop</button>
+    <button class="chip" data-view="cart" id="cart-tab">Cart <span id="cart-count" class="badge" hidden></span></button>
     <button class="chip" data-view="orders">My orders</button>
   </nav>
 
@@ -45,6 +46,10 @@
       <div id="grid" class="grid"></div>
       <p id="empty" class="muted center" hidden>No items match these filters.</p>
       <p id="more-wrap" class="center" hidden><button id="more">Show more</button></p>
+    </section>
+
+    <section id="view-cart" hidden>
+      <div id="cart"></div>
     </section>
 
     <section id="view-orders" hidden>

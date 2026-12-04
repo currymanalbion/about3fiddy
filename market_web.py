@@ -7,7 +7,8 @@ Routes
   POST /api/logout
   GET  /api/me            name + balance (balance, payable, PVE / PVP pending)
   GET  /api/items         everything buyable, with prices (sale applied) and what is left
-  POST /api/buy           {key, qty, unit, pay: 'balance' | 'silver'}
+  POST /api/checkout      {lines: [{key, qty, unit}], pay: 'balance' | 'silver'}: the whole cart, all or nothing
+  POST /api/buy           {key, qty, unit, pay}: a cart of one (same as checkout)
   GET  /api/orders        your last 50 orders
   POST /api/publish       the dashboard's "Publish to market" (Authorization: Bearer MARKET_SECRET)
   GET  /healthz
@@ -192,27 +193,38 @@ def make_app(ctx: Ctx) -> web.Application:
         return _json({"items": its, "tabs": [{"id": t["tab_id"], "name": t["name"]} for t in tabs],
                       "publishedAt": max((t["published_at"] for t in tabs), default=None)})
 
-    async def buy(request):
-        user = await need_user(request, post=True)
-        d = await body(request)
-        unit = d.get("unit")
-        unit = unit if isinstance(unit, int) and not isinstance(unit, bool) else None
+    async def place(user, lines, pay):
         try:
             async with ctx.get_pool().acquire() as conn:
                 async with conn.transaction():
-                    order = await core.buy(conn, user, str(d.get("key") or ""), d.get("qty"), unit, d.get("pay"), ctx.hold_hours)
+                    orders = await core.checkout(conn, user, lines, pay, ctx.hold_hours)
         except core.BuyError as e:
             return _json({"error": str(e), **e.extra}, e.code)
         try:
-            await ctx.on_order(order)
-        except Exception as e:   # the order stands; the post can be made again from the order list
-            print(f"[market] couldn't post order #{order['id']}: {e}")
-        if order["pay"] == "balance":
+            await ctx.on_order(orders)
+        except Exception as e:   # the order stands even if the Discord post failed
+            print(f"[market] couldn't post order #{core.cart_of(orders[0])}: {e}")
+        if pay == "balance":
             try:
                 await ctx.after_balance()
             except Exception:
                 pass
-        return _json({"ok": True, "order": public_order(order)})
+        return _json({"ok": True, "cart": core.cart_of(orders[0]), "pay": pay, "total": sum(o["total"] for o in orders),
+                      "holdUntil": orders[0]["hold_until"], "orders": [public_order(o) for o in orders]})
+
+    async def checkout(request):
+        user = await need_user(request, post=True)
+        d = await body(request)
+        return await place(user, d.get("lines"), d.get("pay"))
+
+    async def buy(request):
+        user = await need_user(request, post=True)
+        d = await body(request)
+        r = await place(user, [{"key": d.get("key"), "qty": d.get("qty"), "unit": d.get("unit")}], d.get("pay"))
+        if r.status == 200:   # older pages read "order"
+            j = json.loads(r.text)
+            r = _json({**j, "order": j["orders"][0]})
+        return r
 
     async def orders(request):
         user = await need_user(request)
@@ -243,16 +255,16 @@ def make_app(ctx: Ctx) -> web.Application:
     app.add_routes([
         web.get("/", index), web.get("/login/{token}", link_login), web.get("/healthz", health),
         web.post("/api/login", login), web.post("/api/logout", logout), web.get("/api/me", me), web.get("/api/items", items),
-        web.post("/api/buy", buy), web.get("/api/orders", orders), web.post("/api/publish", publish),
+        web.post("/api/checkout", checkout), web.post("/api/buy", buy), web.get("/api/orders", orders), web.post("/api/publish", publish),
         web.get("/{name}", static),
     ])
     return app
 
 
 def public_order(o):
-    return {"id": o["id"], "name": o["name"], "uniqueName": o["unique_name"], "quality": o["quality"], "qty": o["qty"],
+    return {"id": o["id"], "cart": core.cart_of(o), "name": o["name"], "uniqueName": o["unique_name"], "quality": o["quality"], "qty": o["qty"],
             "unit": o["unit_price"], "total": o["total"], "salePct": o["sale_pct"], "pay": o["pay"], "status": o["status"],
-            "tabName": o["tab_name"], "slot": o["slot"], "createdAt": o["created_at"], "holdUntil": o["hold_until"],
+            "tabName": o["tab_name"], "slot": o["slot"], "where": core.location(o["slot"]) if o["slot"] is not None else None, "createdAt": o["created_at"], "holdUntil": o["hold_until"],
             "closedAt": o["closed_at"]}
 
 

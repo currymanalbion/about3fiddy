@@ -17,6 +17,7 @@ A discord.py bot that keeps each member's silver balance in PostgreSQL, with sla
 | `MARKET_SECRET` | with the shop | Shared key the dashboard sends when it publishes (the same value as the dashboard's `MARKET_SECRET`) |
 | `MARKET_SOLD_CHANNEL_ID` | with the shop | The **Market Items Sold** channel: one post per order with its buttons |
 | `MARKET_GUILD_ID` | no | The Desync server's ID (only members may shop). Unset = the bot's first server |
+| `MARKET_GRID_COLUMNS` | no | Items per row in a guild bank tab, used for the **Row, Column** in order posts (default 5; a tab has 500 slots = 100 rows) |
 | `MARKET_HOLD_HOURS` | no | How long an item waits for in-game silver before the order is cancelled (default 24) |
 | `MARKET_PORT` / `PORT`, `MARKET_HOST` | no | Where the website listens (default `PORT`, else 8080; host `0.0.0.0,::` = IPv4 and IPv6: Railway's public domain comes in over IPv4, the private network over IPv6) |
 | `AVA_SPLIT_CHANNEL_ID` | no | The **AVA (Avalonian dungeons) #split** channel: same for AVA splits. Their silver counts as **PVE pending** (made payable by `/lootsold pve`) |
@@ -147,13 +148,13 @@ The guild sells items from its bank tabs to members for their balance.
 
 1. An officer opens the guild bank tabs in game with the data client running; the Desync dashboard stores them with the game's Est. Market Value.
 2. An admin picks the tabs and sale % on the dashboard's **Guild Market** tab and presses **Publish**. The dashboard POSTs them to `<MARKET_SITE_URL>/api/publish` with `Authorization: Bearer <MARKET_SECRET>`.
-3. A member types `/market`, opens the link (or signs in with name + temporary password) and shops: pictures, search, filters (type, category, tier, enchant, quality, tab, on sale), sorting, any quantity from a stack. Prices are rounded to the nearest 1k. Crafter names are not shown or stored (owner's choice).
-4. **Buy:** paid from payable first, then pending (PVE, then PVP). If the balance is too low the member can **pay in game**: the item is held for `MARKET_HOLD_HOURS` and an MR confirms the silver.
-5. Each order is posted in **Market Items Sold**:
+3. A member types `/market`, opens the link (or signs in with name + temporary password) and shops: pictures, search, filters (type, category, tier, enchant, quality, tab, on sale), sorting, any quantity from a stack. **Add to cart** on each item; the **Cart** page (kept in the browser until checkout) shows every line with its quantity and total, and one checkout buys the whole cart or nothing (up to 25 different items). Prices are rounded to the nearest 1k. Crafter names are not shown or stored (owner's choice).
+4. **Check out:** the whole cart is paid one way, from payable first, then pending (PVE, then PVP). If the balance is too low the member can **pay in game**: the item is held for `MARKET_HOLD_HOURS` and an MR confirms the silver.
+5. Each checkout is **one post** in **Market Items Sold** listing every item with where to find it in bold, in pick-up order, e.g. **SALE 1 · Row 3, Column 2** — 1 × Master's Bow (T6.2, Good) — 246,000 (rows of 5: slot 0 = Row 1, Column 1; as the tab was last read in game):
 
 | Order | Buttons |
 |---|---|
-| Paid from balance | **Delivered**, **Refund – item not available** (gives back exactly what was taken, payable / PVE / PVP) |
+| Paid from balance | **Delivered** (every item not refunded), **Refund – item not available**: with several items the MR picks which ones weren't there and only those are refunded (exactly what each took, payable / PVE / PVP); refunded lines are struck through |
 | Waiting for in-game silver | **Silver received**, **Cancel order**, Refund (disabled: no balance was taken) |
 | Silver received | **Delivered** |
 | Closed | none |
@@ -162,13 +163,13 @@ Stock left = listing quantity − paid / held orders − orders delivered after 
 
 **Security:** passwords PBKDF2 (200k), links and sessions stored as hashes, HttpOnly SameSite cookie (Secure on https), POSTs need `X-Market: 1`, strict CSP, sign-in rate limit (10 failures / 15 min per IP and per name).
 
-**Files:** `market_core.py` (rules + database), `market_web.py` (aiohttp website + JSON API; `python market_web.py` runs a local demo on port 8090), `market_discord.py` (`/market`, order posts and buttons, hold expiry every 5 min, starts the website), `market_site/` (pages), `main.py` (calls `market_discord.setup`). New tables: `market_accounts`, `market_links`, `market_sessions`, `market_tabs`, `market_listings`, `market_orders`. Purchases and refunds are in `/history` as "market purchase" / "market refund".
+**Files:** `market_core.py` (rules + database), `market_web.py` (aiohttp website + JSON API, `POST /api/checkout {lines, pay}` for a cart; `python market_web.py` runs a local demo on port 8090), `market_discord.py` (`/market`, order posts and buttons, hold expiry every 5 min, starts the website), `market_site/` (pages), `main.py` (calls `market_discord.setup`). `market_orders` has one row per cart line, grouped by `cart_id` (added on start). New tables: `market_accounts`, `market_links`, `market_sessions`, `market_tabs`, `market_listings`, `market_orders`. Purchases and refunds are in `/history` as "market purchase" / "market refund".
 
 **Railway:** the bot's service needs a public domain for the website (set `MARKET_SITE_URL` to it); the dashboard reaches it over the private network (`MARKET_URL=http://about3fiddy.railway.internal:<port>`).
 
 ## Tests
 
-`tests/`: `test_split_logic.py`, `test_ledger.py` (payable / pending rules; database functions incl. two `/give` at once), `test_commands.py` (the commands with a fake Discord) and `test_dashboard_flow.py` (post + thread, confirm, edited re-send, undo + corrected re-send, replaced preview, reply fallback) and `test_market.py` (Guild Marketplace: sign-in link / password / sessions, publish, stock, buy from payable then pending, held orders, deliver / refund / cancel, hold expiry, the website's routes and security). 51 tests in all.
+`tests/`: `test_split_logic.py`, `test_ledger.py` (payable / pending rules; database functions incl. two `/give` at once), `test_commands.py` (the commands with a fake Discord) and `test_dashboard_flow.py` (post + thread, confirm, edited re-send, undo + corrected re-send, replaced preview, reply fallback) and `test_market.py` (Guild Marketplace: sign-in link / password / sessions, publish, stock, buy from payable then pending, held orders, deliver / refund / cancel, hold expiry, the website's routes and security). 55 tests in all.
 
 The database tests need a **throwaway** PostgreSQL (every test wipes it; never the bot's real database):
 ```

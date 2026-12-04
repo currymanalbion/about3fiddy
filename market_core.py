@@ -7,11 +7,16 @@ Flow
   2. A Desync server member types /market: the bot answers privately with a one-time sign-in link (10 minutes) and a
      temporary password (7 days; username = their Discord username). The site keeps them signed in for 90 days, and
      checks on every request that they are still in the server.
-  3. Buying: with balance (payable first, then PVE pending, then PVP pending: ledger.debit) when it covers the price,
+  3. Buying: the member fills a cart (up to CART_MAX lines) and checks out once. The whole cart is paid one way: with balance (payable first, then PVE pending, then PVP pending: ledger.debit) when it covers the price,
      otherwise "Pay with silver": the item is held (MARKET_HOLD_HOURS, default 24) until an MR presses Silver received
      or Cancel. Balance and silver are never mixed in one order.
-  4. Every order is posted in "Market Items Sold" with Delivered and Refund - item not available (only for orders paid
-     with balance: the refund puts back exactly what was taken, payable as payable and pending as pending).
+  4. Every checkout (cart) is ONE post in "Market Items Sold": each item with its tab and **Row, Column** in the guild bank
+     (GRID_COLUMNS per row, slot 0 = Row 1, Column 1), Delivered for the whole cart, and Refund - item not available that
+     lets the MR pick which items weren't there (only for carts paid with balance: a refund puts back exactly what that
+     item took, payable as payable and pending as pending).
+
+Data: market_orders holds one row per cart line (an "order line"); cart_id groups them (the first line's id; NULL on rows
+from before carts = a cart of one).
 
 Prices (same rule as the dashboard's market.py): unit = Est. Market Value x (1 - sale %), rounded to the nearest 1,000
 silver (under 1,000: the nearest silver); a stack = unit x quantity. A sale runs until the end (UTC) of its end date.
@@ -24,6 +29,7 @@ Tables: market_accounts, market_links, market_sessions, market_tabs, market_list
 import hashlib
 import hmac
 import math
+import os
 import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
@@ -37,6 +43,18 @@ MAX_SALE_PCT = 90
 PBKDF2_ITERATIONS = 200_000
 TAB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 OPEN = ("paid", "held")
+CART_MAX = 25            # lines per checkout (also Discord's limit for the refund picker)
+GRID_COLUMNS = max(1, int(os.getenv("MARKET_GRID_COLUMNS", 5) or 5))   # items per row in a guild bank tab (500 slots = 100 rows)
+
+
+def location(slot, cols=None):
+    """Guild bank slot (0 = top left) -> 'Row 3, Column 2'."""
+    cols = cols or GRID_COLUMNS
+    return f"Row {slot // cols + 1}, Column {slot % cols + 1}"
+
+
+def cart_of(o):
+    return o.get("cart_id") or o["id"]
 
 WORDS = ("amber acorn anchor apple arrow aspen badger basil beacon bear birch bison blade bloom boar bolt bramble brook "
          "cedar chalk cinder clover cobalt comet copper coral crane crow dagger dawn delta dune eagle elder ember falcon "
@@ -194,6 +212,8 @@ async def ensure_schema(conn):
     await conn.execute("CREATE INDEX IF NOT EXISTS market_orders_listing ON market_orders (listing_key)")
     await conn.execute("CREATE INDEX IF NOT EXISTS market_orders_user ON market_orders (user_id, id DESC)")
     await conn.execute("CREATE INDEX IF NOT EXISTS market_orders_message ON market_orders (message_id)")
+    await conn.execute("ALTER TABLE market_orders ADD COLUMN IF NOT EXISTS cart_id BIGINT")
+    await conn.execute("CREATE INDEX IF NOT EXISTS market_orders_cart ON market_orders (cart_id)")
 
 
 # ---------------------------------------------------------------- accounts and sign-in
@@ -312,26 +332,34 @@ class BuyError(Exception):
         self.code, self.extra = code, extra
 
 
-async def buy(conn, user, key, qty, unit_seen, pay, hold_hours=24):
-    """Place an order (inside a transaction). pay = 'balance' | 'silver'. unit_seen = the price the buyer saw (refused when
-    it changed). -> order row (dict). Raises BuyError."""
-    if pay not in ("balance", "silver"):
-        raise BuyError("bad payment")
+async def _quote(conn, key, qty, unit_seen):
+    """Lock a listing and check quantity, stock and price -> (row, qty, unit, sale %). Raises BuyError (naming the item,
+    with `key` so the page can mark that cart line)."""
     try:
         qty = _int(qty, 1, 100_000, "quantity")
     except ValueError:
-        raise BuyError("Pick a quantity")
+        raise BuyError("Pick a quantity", key=key)
     row = await conn.fetchrow(f"""SELECT l.*, t.name AS tab_name, t.sale_pct, t.sale_ends, {AVAILABLE_SQL} AS left_qty
                                   FROM market_listings l JOIN market_tabs t ON t.tab_id = l.tab_id
                                   WHERE l.key = $1 FOR UPDATE OF l""", key)
     if not row or row["left_qty"] <= 0:
-        raise BuyError("Someone else just bought this item.", 409)
+        raise BuyError(f"{row['name'] + ': s' if row else 'S'}omeone else just bought this item.", 409, key=key, left=0)
     if qty > row["left_qty"]:
-        raise BuyError(f"Only {row['left_qty']} left.", 409, left=row["left_qty"])
+        raise BuyError(f"{row['name']}: only {row['left_qty']} left.", 409, key=key, left=row["left_qty"])
     pct = sale_now(row["sale_pct"], row["sale_ends"])
     unit = unit_price(row["est"], pct)
     if unit_seen is not None and unit_seen != unit:
-        raise BuyError(f"The price changed to {unit:,} each. Check it and buy again.", 409, unit=unit)
+        raise BuyError(f"{row['name']}: the price changed to {unit:,} each. Check your cart and try again.", 409, key=key, unit=unit)
+    return row, qty, unit, pct
+
+
+async def buy(conn, user, key, qty, unit_seen, pay, hold_hours=24, cart_id=None):
+    """Place one order line (inside a transaction). pay = 'balance' | 'silver'. unit_seen = the price the buyer saw (refused
+    when it changed). cart_id = the cart it belongs to (None: a new cart, numbered by this line's id). -> order row (dict).
+    Raises BuyError. A whole cart goes through checkout()."""
+    if pay not in ("balance", "silver"):
+        raise BuyError("bad payment")
+    row, qty, unit, pct = await _quote(conn, key, qty, unit_seen)
     total = unit * qty
     uid, name = user["user_id"], user.get("display") or user.get("username")
     taken = {"payable": 0, "pve": 0, "pvp": 0}
@@ -348,11 +376,50 @@ async def buy(conn, user, key, qty, unit_seen, pay, hold_hours=24):
         status, hold = "held", datetime.now(timezone.utc) + timedelta(hours=hold_hours)
     order = await conn.fetchrow("""
         INSERT INTO market_orders (user_id, username, listing_key, tab_id, tab_name, slot, unique_name, name, tier, enchant, quality,
-            qty, unit_price, total, full_unit, sale_pct, pay, taken_payable, taken_pve, taken_pvp, status, hold_until)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING *""",
+            qty, unit_price, total, full_unit, sale_pct, pay, taken_payable, taken_pve, taken_pvp, status, hold_until, cart_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING *""",
         uid, name, key, row["tab_id"], row["tab_name"], row["slot"], row["unique_name"], row["name"], row["tier"], row["enchant"],
-        row["quality"], qty, unit, total, unit_price(row["est"], 0), pct, pay, taken["payable"], taken["pve"], taken["pvp"], status, hold)
+        row["quality"], qty, unit, total, unit_price(row["est"], 0), pct, pay, taken["payable"], taken["pve"], taken["pvp"], status, hold,
+        cart_id)
+    if cart_id is None:
+        order = await conn.fetchrow("UPDATE market_orders SET cart_id = id WHERE id = $1 RETURNING *", order["id"])
     return dict(order)
+
+
+async def checkout(conn, user, lines, pay, hold_hours=24):
+    """Buy a whole cart in one go (inside a transaction): every line or none. lines = [{key, qty, unit}] (unit = the price the
+    buyer saw). The whole cart is paid one way. -> the order lines (dicts), all with the same cart_id. Raises BuyError."""
+    if pay not in ("balance", "silver"):
+        raise BuyError("bad payment")
+    if not isinstance(lines, list) or not lines:
+        raise BuyError("Your cart is empty.")
+    if len(lines) > CART_MAX:
+        raise BuyError(f"At most {CART_MAX} different items per order.")
+    clean, seen = [], set()
+    for ln in lines:
+        if not isinstance(ln, dict):
+            raise BuyError("bad cart")
+        key = str(ln.get("key") or "")
+        if key in seen:
+            raise BuyError("The same item is in the cart twice.", key=key)
+        seen.add(key)
+        unit = ln.get("unit")
+        clean.append((key, ln.get("qty"), unit if isinstance(unit, int) and not isinstance(unit, bool) else None))
+    total = 0
+    for key, qty, unit in sorted(clean):          # lock in key order: two carts with the same items can't deadlock
+        _, q, u, _ = await _quote(conn, key, qty, unit)
+        total += q * u
+    if pay == "balance":
+        uid, name = user["user_id"], user.get("display") or user.get("username")
+        bal, _ = await ledger._lock(conn, uid, name)
+        if total > bal:
+            raise BuyError(f"Your balance ({bal:,}) doesn't cover {total:,}. Pay with silver instead.", 402, balance=bal, total=total)
+    out, cart = [], None
+    for key, qty, unit in clean:
+        o = await buy(conn, user, key, qty, unit, pay, hold_hours, cart_id=cart)
+        cart = o["cart_id"]
+        out.append(o)
+    return out
 
 
 async def my_orders(conn, user_id, limit=50):
@@ -422,6 +489,75 @@ async def refund(conn, order_id, actor):
         if part:
             await ledger.credit(conn, uid, name, part, content, "market refund", reason, actor)
     return await _close(conn, order_id, "refunded", actor)
+
+
+async def cart_lines(conn, cart_id, lock=False):
+    """Every line of a cart, in pick-up order (tab, then slot)."""
+    rows = await conn.fetch("SELECT * FROM market_orders WHERE COALESCE(cart_id, id) = $1 ORDER BY tab_name, slot, id"
+                            + (" FOR UPDATE" if lock else ""), cart_id)
+    return [dict(r) for r in rows]
+
+
+async def cart_by_message(conn, message_id):
+    rows = await conn.fetch("SELECT * FROM market_orders WHERE message_id = $1 ORDER BY tab_name, slot, id", message_id)
+    return [dict(r) for r in rows]
+
+
+async def set_cart_message(conn, cart_id, channel_id, message_id):
+    await conn.execute("UPDATE market_orders SET message_channel_id = $2, message_id = $3 WHERE COALESCE(cart_id, id) = $1",
+                       cart_id, channel_id, message_id)
+
+
+async def _cart_locked(conn, cart_id):
+    lines = await cart_lines(conn, cart_id, lock=True)
+    if not lines:
+        raise OrderError("Order not found.")
+    return lines
+
+
+async def deliver_cart(conn, cart_id, actor):
+    """Delivered: every line still waiting to be handed over (refunded lines stay refunded)."""
+    lines = await _cart_locked(conn, cart_id)
+    if any(l["status"] == "held" for l in lines):
+        raise OrderError("The silver hasn't been received yet: press Silver received first.")
+    todo = [l for l in lines if l["status"] == "paid"]
+    if not todo:
+        raise OrderError("Nothing in this order is waiting to be handed over.")
+    for l in todo:
+        await _close(conn, l["id"], "delivered", actor)
+    return await cart_lines(conn, cart_id)
+
+
+async def silver_received_cart(conn, cart_id, actor):
+    lines = await _cart_locked(conn, cart_id)
+    todo = [l for l in lines if l["status"] == "held"]
+    if not todo:
+        raise OrderError("This order isn't waiting for silver.")
+    await conn.execute("UPDATE market_orders SET status = 'paid', hold_until = NULL, silver_at = now() WHERE id = ANY($1::bigint[])",
+                       [l["id"] for l in todo])
+    return await cart_lines(conn, cart_id)
+
+
+async def cancel_cart(conn, cart_id, actor):
+    lines = await _cart_locked(conn, cart_id)
+    todo = [l for l in lines if l["status"] == "held"]
+    if not todo:
+        raise OrderError("Only orders still waiting for silver can be cancelled.")
+    for l in todo:
+        await _close(conn, l["id"], "cancelled", actor)
+    return await cart_lines(conn, cart_id)
+
+
+async def refund_lines(conn, cart_id, order_ids, actor):
+    """Refund the picked lines of a cart (item not available). -> (refunded lines, all lines). Raises OrderError."""
+    lines = {l["id"]: l for l in await _cart_locked(conn, cart_id)}
+    ids = list(dict.fromkeys(int(i) for i in order_ids))
+    if not ids:
+        raise OrderError("Pick at least one item to refund.")
+    if any(i not in lines for i in ids):
+        raise OrderError("That item isn't part of this order.")
+    done = [await refund(conn, i, actor) for i in ids]
+    return done, await cart_lines(conn, cart_id)
 
 
 async def expire_holds(conn):

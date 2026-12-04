@@ -1,12 +1,15 @@
 'use strict';
 /* Desync market page. Data from /api/items (everything buyable, prices already include the tab's sale), /api/me (balance),
- * /api/orders. Buying: Buy -> confirm -> POST /api/buy {key, qty, unit (the price shown), pay}. The server re-checks the
- * price, what's left and the balance. No inline styles or scripts (the site's CSP forbids them). */
+ * /api/orders. Buying: "Add to cart" on the cards, then the Cart page -> Check out -> confirm -> POST /api/checkout
+ * {lines: [{key, qty, unit (the price shown)}], pay}. The whole cart is bought or nothing; the server re-checks prices,
+ * what's left and the balance. The cart is kept in this browser (localStorage, per account) until checkout.
+ * No inline styles or scripts (the site's CSP forbids them). */
 (function () {
   const $ = id => document.getElementById(id);
   const QN = ['', 'Normal', 'Good', 'Outstanding', 'Excellent', 'Masterpiece'];
   const PAGE = 120;
-  const S = { items: [], me: null, holdHours: 24, f: { q: '', type: 'All', sub: new Set(), tier: new Set(), ench: new Set(), qual: new Set(), tab: new Set(), sale: false, sort: 'pa' }, shown: PAGE };
+  const CART_MAX = 25;
+  const S = { items: [], me: null, cart: [], view: 'shop', checkout: null, holdHours: 24, f: { q: '', type: 'All', sub: new Set(), tier: new Set(), ench: new Set(), qual: new Set(), tab: new Set(), sale: false, sort: 'pa' }, shown: PAGE };
 
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const k = n => (n >= 1e6 ? (n / 1e6).toFixed(2).replace(/\.?0+$/, '') + 'm' : n >= 1000 ? (n / 1000).toFixed(n % 1000 ? 1 : 0).replace(/\.0$/, '') + 'k' : String(n));
@@ -90,7 +93,8 @@
       <p class="meta">${esc(it.sub)}${it.quality ? ' · ' + QN[it.quality] : ''}</p>
       <p class="meta">${esc(it.tabName)}${it.qty > 1 ? ` · ${k(it.unit)} each` : ''}${it.saleEnds ? ` · sale ends ${esc(it.saleEnds)}` : ''}</p>
       <p class="price">${it.salePct ? `<s>${k(it.full)}</s> ` : ''}<b class="tot">${k(it.unit)}</b></p>
-      <div class="row buyrow">${qtyCtl}<button class="buy primary" type="button">Buy</button></div>
+      <div class="row buyrow">${qtyCtl}<button class="add primary" type="button">${inCart(it.key) ? 'Update cart' : 'Add to cart'}</button></div>
+      ${inCart(it.key) ? `<p class="meta incart">In cart: ${inCart(it.key).qty}</p>` : ''}
       <p class="err" role="alert"></p>
     </article>`;
   }
@@ -120,42 +124,115 @@
   });
   $('grid').addEventListener('change', e => { if (e.target.classList.contains('qty')) e.target.dispatchEvent(new Event('input', { bubbles: true })); });
 
-  $('grid').addEventListener('click', async e => {
+  $('grid').addEventListener('click', e => {
     const c = e.target.closest('.card'); if (!c) return;
     const it = item(c.dataset.key); if (!it) return;
-    const err = c.querySelector('.err'), row = c.querySelector('.buyrow');
+    const err = c.querySelector('.err');
     if (e.target.classList.contains('max')) { c.querySelector('.qty').value = it.qty; c.querySelector('.qty').dispatchEvent(new Event('input', { bubbles: true })); return; }
-    if (e.target.classList.contains('buy')) {
+    if (e.target.classList.contains('add')) {
       const n = qtyOf(c, it);
       if (n == null) { err.textContent = `Enter 1 to ${it.qty}`; return; }
-      const total = it.unit * n, have = S.me.balance.balance;
-      c.dataset.qty = n;
-      row.hidden = true;
-      const box = document.createElement('div');
-      box.className = 'confirm';
-      box.innerHTML = have >= total
-        ? `<p>Buy ${n} × ${esc(it.name)} for <b>${full(total)}</b>? Taken from payable first, then pending.</p>
-           <div class="row"><button class="primary go" data-pay="balance">Confirm</button><button class="no">Cancel</button></div>`
-        : `<p>Your balance (${full(have)}) doesn't cover <b>${full(total)}</b>. Pay ${full(total)} silver to an officer in game instead: the item is held for you for ${S.holdHours} hours.</p>
-           <div class="row"><button class="primary go" data-pay="silver">Pay with silver</button><button class="no">Cancel</button></div>`;
-      c.insertBefore(box, err);
-      return;
+      const line = inCart(it.key);
+      if (!line && S.cart.length >= CART_MAX) { err.textContent = `A cart holds at most ${CART_MAX} different items.`; return; }
+      if (line) { line.qty = n; line.unit = it.unit; } else S.cart.push({ key: it.key, qty: n, unit: it.unit });
+      saveCart();
+      toast(`${n} × ${it.name} ${line ? 'updated in' : 'added to'} your cart.`);
+      render();
     }
-    if (e.target.classList.contains('no')) { c.querySelector('.confirm').remove(); row.hidden = false; err.textContent = ''; return; }
+  });
+
+  /* ---- cart (kept in this browser per account until checkout) */
+  const cartKey = () => `desync-cart-${S.me ? S.me.user.id || S.me.user.name : ''}`;
+  function inCart(key) { return S.cart.find(l => l.key === key); }
+  function saveCart() {
+    try { localStorage.setItem(cartKey(), JSON.stringify(S.cart.map(({ key, qty, unit }) => ({ key, qty, unit })))); } catch (e) { /* private mode */ }
+    cartBadge();
+  }
+  function loadCart() {
+    try { S.cart = JSON.parse(localStorage.getItem(cartKey()) || '[]').filter(l => l && typeof l.key === 'string'); } catch (e) { S.cart = []; }
+  }
+  function cartBadge() {
+    const n = S.cart.length, b = $('cart-count');
+    b.hidden = !n; b.textContent = n;
+  }
+  /* Match the cart to what's buyable now: items gone are flagged, quantities over what's left are cut, new prices noted. */
+  function cartRows() {
+    return S.cart.map(l => {
+      const it = item(l.key);
+      if (!it) return { l, it: null, note: 'No longer available' };
+      let note = '';
+      if (l.qty > it.qty) { l.qty = it.qty; note = `Only ${it.qty} left: quantity lowered`; }
+      if (l.unit !== it.unit) { note = (note ? note + ' · ' : '') + `Price is now ${full(it.unit)} each (was ${full(l.unit)})`; l.unit = it.unit; }
+      return { l, it, note };
+    });
+  }
+
+  function renderCart() {
+    cartBadge();
+    if (S.checkout) { $('cart').innerHTML = S.checkout; return; }
+    const rows = cartRows(), ok = rows.filter(r => r.it);
+    if (!rows.length) { $('cart').innerHTML = '<p class="muted center">Your cart is empty. Add items from the shop.</p>'; return; }
+    const total = ok.reduce((t, r) => t + r.it.unit * r.l.qty, 0), have = S.me.balance.balance, gone = rows.length - ok.length;
+    $('cart').innerHTML = `<div class="cartlist">${rows.map(({ l, it, note }) => it ? `
+      <div class="cline" data-key="${esc(l.key)}">
+        <div class="pic small q${it.quality}"><img alt="" src="${pic(it)}"></div>
+        <div class="cinfo"><b>${esc(it.name)}</b>
+          <span class="meta">${it.tier ? `${it.tier}.${it.enchant} · ` : ''}${it.quality ? QN[it.quality] + ' · ' : ''}${esc(it.tabName)} · ${full(it.unit)} each${it.salePct ? ` (-${it.salePct}%)` : ''}</span>
+          ${note ? `<span class="warn">${esc(note)}</span>` : ''}<span class="err"></span></div>
+        <div class="cqty"><input class="cq" type="number" min="1" max="${it.qty}" step="1" value="${l.qty}" aria-label="Quantity"><span class="meta">of ${it.qty}</span></div>
+        <div class="ctot">${full(it.unit * l.qty)}</div>
+        <button class="rm small" type="button" aria-label="Remove">✕</button>
+      </div>` : `
+      <div class="cline gone" data-key="${esc(l.key)}"><div class="cinfo"><b>${esc(note)}</b><span class="meta">Someone bought it or the tab was taken off the market.</span></div>
+        <button class="rm small" type="button" aria-label="Remove">✕</button></div>`).join('')}</div>
+      <div class="cartsum">
+        <p class="big">Total <b>${full(total)}</b> <span class="muted">· ${ok.length} item${ok.length === 1 ? '' : 's'}</span></p>
+        ${gone ? '<p class="warn">Remove the items that are no longer available to check out.</p>' : have >= total
+          ? `<p class="muted">Paid from your balance (${full(have)}): payable first, then pending.</p>
+             <div class="row"><button class="primary go" data-pay="balance" ${gone ? 'disabled' : ''}>Buy for ${full(total)}</button><button class="clear-cart">Empty cart</button></div>`
+          : `<p class="muted">Your balance (${full(have)}) doesn't cover ${full(total)}. Pay <b>${full(total)}</b> silver to an officer in game instead: the items are held for you for ${S.holdHours} hours.</p>
+             <div class="row"><button class="primary go" data-pay="silver">Pay with silver</button><button class="clear-cart">Empty cart</button></div>`}
+        <p class="err" id="cart-err" role="alert"></p>
+      </div>`;
+  }
+
+  $('cart').addEventListener('input', e => {
+    if (!e.target.classList.contains('cq')) return;
+    const row = e.target.closest('.cline'), l = inCart(row.dataset.key), it = item(row.dataset.key), v = Number(e.target.value);
+    const err = row.querySelector('.err');
+    if (!Number.isInteger(v) || v < 1 || v > it.qty) { err.textContent = `Enter 1 to ${it.qty}`; return; }
+    err.textContent = ''; l.qty = v; saveCart();
+    clearTimeout(S._ct); S._ct = setTimeout(renderCart, 600);
+  });
+  $('cart').addEventListener('click', async e => {
+    if (e.target.classList.contains('rm')) {
+      const key = e.target.closest('.cline').dataset.key;
+      S.cart = S.cart.filter(l => l.key !== key); saveCart(); renderCart(); return;
+    }
+    if (e.target.classList.contains('clear-cart')) { S.cart = []; saveCart(); renderCart(); return; }
+    if (e.target.classList.contains('again')) { S.checkout = null; show('shop'); return; }
     if (e.target.classList.contains('go')) {
+      const pay = e.target.dataset.pay, box = e.target.closest('.cartsum');
+      if (!e.target.classList.contains('sure')) {   // second press confirms
+        e.target.classList.add('sure');
+        e.target.textContent = pay === 'silver' ? 'Confirm: hold these items for me' : 'Confirm purchase';
+        return;
+      }
       e.target.disabled = true;
       try {
-        const r = await api('/api/buy', { key: it.key, qty: Number(c.dataset.qty), unit: it.unit, pay: e.target.dataset.pay });
-        const o = r.order;
-        const box = c.querySelector('.confirm');
-        box.className = 'done';   // no longer "confirming": the next refresh may redraw the shop
-        box.innerHTML =`<p class="ok">${o.pay === 'silver' ? `Held for you · order #${o.id}. Pay ${full(o.total)} silver to an officer in game.` : `Bought · order #${o.id}. An officer will hand it to you in game.`}</p>`;
-        toast(`Order #${o.id} sent to the officers.`);
-        it.qty -= o.qty;
+        const r = await api('/api/checkout', { lines: S.cart.map(({ key, qty, unit }) => ({ key, qty, unit })), pay });
+        S.cart = []; saveCart();
+        S.checkout = `<div class="done-box"><p class="ok big">${r.pay === 'silver' ? 'Held for you' : 'Bought'} · order #${r.cart}</p>
+          <p>${r.orders.map(o => `${o.qty} × ${esc(o.name)}`).join('<br>')}</p>
+          <p>${r.pay === 'silver' ? `Pay <b>${full(r.total)}</b> silver to an officer in game${r.holdUntil ? ` before ${new Date(r.holdUntil).toLocaleString()}` : ''}. They'll confirm it and hand you the items.`
+            : `<b>${full(r.total)}</b> was taken from your balance. An officer will hand the items to you in game.`}</p>
+          <button class="primary again">Back to the shop</button></div>`;
+        renderCart();
+        toast(`Order #${r.cart} sent to the officers.`);
         refreshSoon();
       } catch (ex) {
         e.target.disabled = false;
-        err.textContent = ex.message;
+        box.querySelector('#cart-err').textContent = ex.message;
         if (ex.status === 409 || ex.status === 402) refreshSoon();
       }
     }
@@ -168,19 +245,25 @@
   const STATUS = { paid: 'Waiting to be handed over', held: 'Waiting for your silver', delivered: 'Delivered', refunded: 'Refunded (not available)', cancelled: 'Cancelled' };
   async function loadOrders() {
     const { orders } = await api('/api/orders');
-    $('orders').innerHTML = orders.length ? `<table class="orders"><thead><tr><th>#</th><th>Item</th><th class="num">Paid</th><th>How</th><th>Status</th><th>When</th></tr></thead><tbody>${orders.map(o => `
-      <tr><td>${o.id}</td><td>${o.qty} × ${esc(o.name)}${o.quality ? ` <span class="muted">${QN[o.quality]}</span>` : ''}</td>
+    $('orders').innerHTML = orders.length ? `<table class="orders"><thead><tr><th>Order</th><th>Item</th><th class="num">Paid</th><th>How</th><th>Status</th><th>When</th></tr></thead><tbody>${orders.map(o => `
+      <tr><td>#${o.cart}</td><td>${o.qty} × ${esc(o.name)}${o.quality ? ` <span class="muted">${QN[o.quality]}</span>` : ''}</td>
       <td class="num">${full(o.total)}${o.salePct ? ` <span class="muted">(-${o.salePct}%)</span>` : ''}</td><td>${o.pay === 'silver' ? 'Silver' : 'Balance'}</td>
       <td class="st-${o.status}">${STATUS[o.status]}${o.status === 'held' && o.holdUntil ? ` until ${new Date(o.holdUntil).toLocaleString()}` : ''}</td>
       <td>${new Date(o.createdAt).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">No orders yet.</p>';
   }
 
+  function show(view) {
+    S.view = view;
+    document.querySelectorAll('.views .chip').forEach(x => x.classList.toggle('on', x.dataset.view === view));
+    ['shop', 'cart', 'orders'].forEach(v => { $('view-' + v).hidden = v !== view; });
+    if (view === 'shop') render();
+    if (view === 'cart') renderCart();
+    if (view === 'orders') loadOrders().catch(ex => { $('orders').textContent = ex.message; });
+  }
   document.querySelector('.views').addEventListener('click', e => {
     const b = e.target.closest('[data-view]'); if (!b) return;
-    document.querySelectorAll('.views .chip').forEach(x => x.classList.toggle('on', x === b));
-    $('view-shop').hidden = b.dataset.view !== 'shop';
-    $('view-orders').hidden = b.dataset.view !== 'orders';
-    if (b.dataset.view === 'orders') loadOrders().catch(ex => { $('orders').textContent = ex.message; });
+    if (b.dataset.view !== 'cart') S.checkout = null;
+    show(b.dataset.view);
   });
 
   $('q').addEventListener('input', e => { S.f.q = e.target.value; S.shown = PAGE; render(); });
@@ -195,11 +278,14 @@
   async function load() {
     try {
       const [me, data] = await Promise.all([api('/api/me'), api('/api/items')]);
+      const first = !S.me;
       S.me = me; S.holdHours = me.holdHours || 24;
       S.items = data.items.map(it => Object.assign(it, { _h: hay(it) }));
+      if (first) loadCart();
       balance();
-      const open = document.querySelector('.card .confirm');   // don't wipe a purchase someone is confirming
-      if (!open) render();
+      cartBadge();
+      if (S.view === 'shop') render();
+      else if (S.view === 'cart' && !document.querySelector('#cart .sure')) renderCart();   // don't redraw under a pending confirm
     } catch (ex) {
       if (ex.message !== 'signed out') toast(ex.message);
     }

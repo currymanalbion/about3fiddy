@@ -2,8 +2,9 @@
 TEST_DATABASE_URL (see pgtest.py) and aiohttp (comes with discord.py).
 Covers: prices (rounding, sale %, sale end), publish checks, sign-in (one-time link, temporary password, sessions), buying
 with balance (payable first, then pending) or silver (held), price / stock / balance checks, what is left after orders and
-deliveries, refund (exact parts back; never for silver orders), cancel, hold expiry, and the website's guards (X-Market
-header, publish key, someone who left the server is signed out)."""
+deliveries, carts (one checkout, all or nothing, one post per cart with bold tab / row / column, refund of picked items),
+refund (exact parts back; never for silver orders), cancel, hold expiry, and the website's guards (X-Market header, publish
+key, someone who left the server is signed out)."""
 import asyncio
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -52,6 +53,12 @@ class PureRules(unittest.TestCase):
         self.assertEqual(core.sale_now(25, d, datetime(2026, 12, 12, 0, 0, tzinfo=timezone.utc)), 0)
         self.assertEqual(core.sale_now(25, None), 25)
 
+    def test_bank_location_rows_of_five(self):
+        self.assertEqual(core.GRID_COLUMNS, 5)
+        self.assertEqual([core.location(s) for s in (0, 4, 5, 7, 499)],
+                         ["Row 1, Column 1", "Row 1, Column 5", "Row 2, Column 1", "Row 2, Column 3", "Row 100, Column 5"])
+        self.assertEqual(core.location(7, 6), "Row 2, Column 2")
+
     def test_passwords(self):
         pw = core.new_password()
         self.assertRegex(pw, r"^[a-z]+-[a-z]+-[a-z]+-\d\d$")
@@ -88,8 +95,8 @@ class SoldPost(unittest.IsolatedAsyncioTestCase):
         o.update(kw)
         return o
 
-    def buttons(self, o):
-        v = market_discord.view_for(o)
+    def buttons(self, *lines):
+        v = market_discord.view_for(list(lines))
         return [(b.custom_id, b.disabled) for b in v.children] if v else []
 
     async def test_buttons_per_state(self):
@@ -99,19 +106,38 @@ class SoldPost(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.buttons(self.order(pay="silver", silver_at=datetime.now(timezone.utc))), [("mkt:deliver", False), ("mkt:refund", True)])
         for st in ("delivered", "refunded", "cancelled"):
             self.assertEqual(self.buttons(self.order(status=st, closed_by_name="Officer")), [])
+        # a cart: one item refunded, one still to hand over -> Delivered + Refund for the rest
+        self.assertEqual(self.buttons(self.order(status="refunded", closed_by_name="Officer"), self.order(id=8)),
+                         [("mkt:deliver", False), ("mkt:refund", False)])
 
     async def test_post_text(self):
-        e = market_discord.order_embed(self.order())
+        e = market_discord.order_embed([self.order()])
         f = {x.name: x.value for x in e.fields}
-        self.assertEqual(f["Give"], "1 × Master's Bow (T6.2, Good)")
-        self.assertEqual(f["From"], "SALE 1 · slot 1")
+        self.assertEqual(e.title, "🛒 Order #7 — Master's Bow")
+        self.assertIn("**SALE 1 · Row 1, Column 1** — 1 × Master's Bow (T6.2, Good) — 246,000", e.description)
+        self.assertIn("rows of 5", e.description)
         self.assertIn("246,000", f["Paid"])
         self.assertIn("payable 200,000 · PVE pending 46,000", f["Paid"])
-        self.assertIn("25% off 328,000", f["Paid"])
-        held = market_discord.order_embed(self.order(pay="silver", status="held", hold_until=datetime.now(timezone.utc) + timedelta(hours=24)))
+        self.assertIn("25% off", f["Paid"])
+        held = market_discord.order_embed([self.order(pay="silver", status="held", hold_until=datetime.now(timezone.utc) + timedelta(hours=24))])
         self.assertIn("in game", {x.name: x.value for x in held.fields}["Paid"])
-        gone = market_discord.order_embed(self.order(status="cancelled", closed_by_name="hold expired"))
+        gone = market_discord.order_embed([self.order(status="cancelled", closed_by_name="hold expired")])
         self.assertIn("didn't arrive in time", {x.name: x.value for x in gone.fields}["Status"])
+
+    async def test_cart_post(self):
+        lines = [self.order(cart_id=7),
+                 self.order(id=8, cart_id=7, name="Avalonian Energy", unique_name="QUESTITEM_TOKEN_AVALON", tier=6, enchant=0, quality=0,
+                            qty=300, tab_name="SALE 3", slot=7, total=2_100_000, sale_pct=0, status="refunded", closed_by_name="Officer",
+                            taken_payable=2_100_000, taken_pve=0)]
+        e = market_discord.order_embed(lines)
+        f = {x.name: x.value for x in e.fields}
+        self.assertEqual(e.title, "🛒 Order #7 — 2 items")
+        self.assertIn("**SALE 1 · Row 1, Column 1**", e.description)
+        self.assertIn("~~**SALE 3 · Row 2, Column 3** — 300 × Avalonian Energy (T6.0) — 2,100,000~~ (refunded)", e.description)
+        self.assertIn("2,346,000", f["Paid"])
+        self.assertIn("2,100,000 refunded", f["Paid"])
+        self.assertEqual(f["Status"], "Waiting to be handed over (1 item refunded)")
+        self.assertEqual([l["id"] for l in market_discord.refundable(lines)], [7])
 
 
 @unittest.skipIf(*pgtest.SKIP)
@@ -250,6 +276,70 @@ class MarketDatabase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(g["id"], g["status"], g["closed_by_name"]) for g in gone], [(o["id"], "cancelled", "hold expired")])
         self.assertIn(bow, await self.items())
 
+    async def checkout(self, lines, pay, user=ANA):
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                return await core.checkout(c, user, lines, pay)
+
+    async def cart_op(self, fn, cart, *args):
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                return await fn(c, cart, *args, (99, "Officer"))
+
+    async def test_cart_checkout_all_or_nothing(self):
+        await self.pub(market())
+        await self.credit(1, 400000, "instant")
+        bow, xbow, soup = core.listing_key(TAB1, 0, 9001, 2), core.listing_key(TAB1, 1, 9002, 1), core.listing_key(TAB2, 5, 1, 0)
+        with self.assertRaises(core.BuyError) as e:                    # each fits alone, together 420k > 400k
+            await self.checkout([{"key": bow, "qty": 1, "unit": 328000}, {"key": xbow, "qty": 2, "unit": 46000}], "balance")
+        self.assertEqual((e.exception.code, e.exception.extra["total"]), (402, 420000))
+        with self.assertRaises(core.BuyError) as e:                    # one line's price is stale -> nothing is bought
+            await self.checkout([{"key": xbow, "qty": 1, "unit": 46000}, {"key": soup, "qty": 2, "unit": 300}], "balance")
+        self.assertEqual((e.exception.code, e.exception.extra["key"]), (409, soup))
+        self.assertIn("Carrot Soup", str(e.exception))
+        self.assertEqual((await self.items())[xbow]["qty"], 2)
+        for bad in ([], [{"key": xbow, "qty": 1}, {"key": xbow, "qty": 1}], [{"key": xbow, "qty": 1}] * 30, "x"):
+            with self.assertRaises(core.BuyError):
+                await self.checkout(bad, "balance")
+        lines = await self.checkout([{"key": soup, "qty": 3, "unit": 313}, {"key": bow, "qty": 1, "unit": 328000}], "balance")
+        self.assertEqual(len({l["cart_id"] for l in lines}), 1)
+        cart = lines[0]["cart_id"]
+        self.assertEqual(cart, lines[0]["id"])
+        async with self.pool.acquire() as c:
+            b = await self.ledger.breakdown(c, 1)
+            got = await core.cart_lines(c, cart)
+        self.assertEqual(b["balance"], 400000 - 328939)
+        self.assertEqual([l["tab_name"] for l in got], ["SALE 1", "SALE 3"])          # pick-up order: tab, then slot
+        # the bow wasn't in the bank: refund just that line, then deliver the rest
+        done, got = await self.cart_op(core.refund_lines, cart, [got[0]["id"]])
+        self.assertEqual([(l["name"], l["status"]) for l in got], [("Master's Bow", "refunded"), ("Carrot Soup", "paid")])
+        async with self.pool.acquire() as c:
+            self.assertEqual((await self.ledger.breakdown(c, 1))["balance"], 400000 - 939)
+        with self.assertRaises(core.OrderError):                       # not part of this cart
+            await self.cart_op(core.refund_lines, cart, [999999])
+        got = await self.cart_op(core.deliver_cart, cart)
+        self.assertEqual([l["status"] for l in got], ["refunded", "delivered"])
+        with self.assertRaises(core.OrderError):
+            await self.cart_op(core.deliver_cart, cart)
+
+    async def test_silver_cart(self):
+        await self.pub(market())
+        xbow, energy = core.listing_key(TAB1, 1, 9002, 1), core.listing_key(TAB2, 4, 253, 0)
+        lines = await self.checkout([{"key": xbow, "qty": 2, "unit": 46000}, {"key": energy, "qty": 10, "unit": 7000}], "silver")
+        cart = lines[0]["cart_id"]
+        self.assertEqual({l["status"] for l in lines}, {"held"})
+        with self.assertRaises(core.OrderError):
+            await self.cart_op(core.deliver_cart, cart)
+        got = await self.cart_op(core.silver_received_cart, cart)
+        self.assertEqual({l["status"] for l in got}, {"paid"})
+        with self.assertRaises(core.OrderError):                       # silver carts are never refunded by the bot
+            await self.cart_op(core.refund_lines, cart, [got[0]["id"]])
+        got = await self.cart_op(core.deliver_cart, cart)
+        self.assertEqual({l["status"] for l in got}, {"delivered"})
+        lines = await self.checkout([{"key": energy, "qty": 5, "unit": 7000}], "silver")
+        got = await self.cart_op(core.cancel_cart, lines[0]["cart_id"])
+        self.assertEqual([l["status"] for l in got], ["cancelled"])
+
     async def test_two_buyers_cant_both_get_the_last_item(self):
         await self.pub(market())
         bow = core.listing_key(TAB1, 0, 9001, 2)
@@ -370,8 +460,19 @@ class MarketWebsite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 402)                                # 700k > 254k left
         r = await cl.post("/api/buy", json={"key": energy["key"], "qty": 100, "unit": energy["unit"], "pay": "silver"}, headers={"X-Market": "1"})
         self.assertEqual((await r.json())["order"]["status"], "held")
+        xbow = next(i for i in data["items"] if i["name"] == "Master's Crossbow")
+        soup = next(i for i in data["items"] if i["name"] == "Carrot Soup")
+        cart = {"lines": [{"key": xbow["key"], "qty": 2, "unit": xbow["unit"]}, {"key": soup["key"], "qty": 3, "unit": soup["unit"]}], "pay": "balance"}
+        self.assertEqual((await cl.post("/api/checkout", json=cart)).status, 403)   # no X-Market header
+        r = await cl.post("/api/checkout", json=cart, headers={"X-Market": "1"})
+        j = await r.json()
+        self.assertEqual((r.status, j["total"], len(j["orders"])), (200, 2 * 35000 + 3 * 313, 2))
+        self.assertEqual({o["cart"] for o in j["orders"]}, {j["cart"]})
+        self.assertEqual(j["orders"][0]["where"], "Row 1, Column 2")
+        self.assertEqual(len(self.posted), 3)                          # one post per cart
+        self.assertEqual(len(self.posted[-1]), 2)
         orders = (await (await cl.get("/api/orders")).json())["orders"]
-        self.assertEqual([o["status"] for o in orders], ["held", "paid"])
+        self.assertEqual([o["status"] for o in orders], ["paid", "paid", "held", "paid"])
 
         self.members.pop(1)                                            # left the server: signed out everywhere
         self.assertEqual((await cl.get("/api/me")).status, 401)
