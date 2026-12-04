@@ -18,7 +18,7 @@ A discord.py bot that keeps each member's silver balance in PostgreSQL, with sla
 | `MARKET_SOLD_CHANNEL_ID` | with the shop | The **Market Items Sold** channel: one post per order with its buttons |
 | `MARKET_GUILD_ID` | no | The Desync server's ID (only members may shop). Unset = the bot's first server |
 | `MARKET_HOLD_HOURS` | no | How long an item waits for in-game silver before the order is cancelled (default 24) |
-| `MARKET_PORT` / `PORT`, `MARKET_HOST` | no | Where the website listens (default `PORT`, else 8080; host `::`) |
+| `MARKET_PORT` / `PORT`, `MARKET_HOST` | no | Where the website listens (default `PORT`, else 8080; host `0.0.0.0,::` = IPv4 and IPv6: Railway's public domain comes in over IPv4, the private network over IPv6) |
 | `AVA_SPLIT_CHANNEL_ID` | no | The **AVA (Avalonian dungeons) #split** channel: same for AVA splits. Their silver counts as **PVE pending** (made payable by `/lootsold pve`) |
 
 In the Discord Developer Portal the bot needs the **Server Members** and **Message Content** intents (both already used). Install with `pip install -r requirements.txt` (versions are pinned so a rebuild can't pull a breaking update), run `python main.py`. All commands work in the server only (not in DMs).
@@ -168,7 +168,7 @@ Stock left = listing quantity − paid / held orders − orders delivered after 
 
 ## Tests
 
-`tests/`: `test_split_logic.py`, `test_ledger.py` (payable / pending rules; database functions incl. two `/give` at once), `test_commands.py` (the commands with a fake Discord) and `test_dashboard_flow.py` (post + thread, confirm, edited re-send, undo + corrected re-send, replaced preview, reply fallback) and `test_market.py` (Guild Marketplace: sign-in link / password / sessions, publish, stock, buy from payable then pending, held orders, deliver / refund / cancel, hold expiry, the website's routes and security). 50 tests in all.
+`tests/`: `test_split_logic.py`, `test_ledger.py` (payable / pending rules; database functions incl. two `/give` at once), `test_commands.py` (the commands with a fake Discord) and `test_dashboard_flow.py` (post + thread, confirm, edited re-send, undo + corrected re-send, replaced preview, reply fallback) and `test_market.py` (Guild Marketplace: sign-in link / password / sessions, publish, stock, buy from payable then pending, held orders, deliver / refund / cancel, hold expiry, the website's routes and security). 51 tests in all.
 
 The database tests need a **throwaway** PostgreSQL (every test wipes it; never the bot's real database):
 ```

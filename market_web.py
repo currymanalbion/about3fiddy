@@ -257,11 +257,14 @@ def public_order(o):
 
 
 async def start(ctx, host, port):
+    """host may list several addresses, comma separated ("0.0.0.0,::"). Python binds an IPv6 address IPv6-only, so
+    Railway needs both: its public edge connects over IPv4, the private network (the dashboard) over IPv6."""
     runner = web.AppRunner(make_app(ctx), access_log=None)
     await runner.setup()
-    site = web.TCPSite(runner, host, port)
-    await site.start()
-    print(f"✅ Market website on {host}:{port}")
+    hosts = [h.strip() for h in str(host).split(",") if h.strip()] or ["0.0.0.0"]
+    for h in hosts:
+        await web.TCPSite(runner, h, port).start()
+    print(f"✅ Market website on {', '.join(hosts)} port {port}")
     return runner
 
 

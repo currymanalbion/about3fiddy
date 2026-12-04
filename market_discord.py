@@ -7,7 +7,7 @@ Environment
   MARKET_SECRET           shared with the Desync dashboard (its MARKET_SECRET): lets "Publish to market" in
   MARKET_GUILD_ID         optional: the Desync server (default: the server /market is used in)
   MARKET_HOLD_HOURS       how long "Pay with silver" holds an item (default 24)
-  MARKET_PORT / PORT      the website's port (default 8080); MARKET_HOST (default "::" = every address, IPv4 and IPv6)
+  MARKET_PORT / PORT      the website's port (default 8080); MARKET_HOST (default "0.0.0.0,::": IPv4 and IPv6; Python binds "::" IPv6-only)
 
 Buttons on a post (MR only; found by the post's message id, so they keep working after a restart):
   paid with balance  -> Delivered · Refund - item not available
@@ -337,7 +337,7 @@ async def setup(bot, get_pool, is_manager, nickname, after_balance):
         port = int(os.getenv("MARKET_PORT") or os.getenv("PORT") or 8080)
         ctx = market_web.Ctx(get_pool, _member, post_order, after_balance, SECRET, secure=SITE_URL.startswith("https://"),
                              hold_hours=HOLD_HOURS)
-        _ctx["runner"] = await market_web.start(ctx, os.getenv("MARKET_HOST", "::"), port)
+        _ctx["runner"] = await market_web.start(ctx, os.getenv("MARKET_HOST", "0.0.0.0,::"), port)
         bot.loop.create_task(_expire_loop())
     else:
         print("ℹ️ Market website off (MARKET_SITE_URL not set)")

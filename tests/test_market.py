@@ -310,6 +310,22 @@ class MarketWebsite(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         await self.pool.close()
 
+    async def test_listens_on_ipv4_and_ipv6(self):
+        """Railway's public domain connects over IPv4, its private network over IPv6; Python binds "::" IPv6-only."""
+        import socket
+        import aiohttp
+        with socket.socket() as sk:
+            sk.bind(("127.0.0.1", 0))
+            port = sk.getsockname()[1]
+        runner = await market_web.start(self.ctx, "127.0.0.1, ::1", port)
+        try:
+            async with aiohttp.ClientSession() as http:
+                for url in (f"http://127.0.0.1:{port}/healthz", f"http://[::1]:{port}/healthz"):
+                    async with http.get(url) as r:
+                        self.assertEqual(r.status, 200, url)
+        finally:
+            await runner.cleanup()
+
     async def test_full_flow(self):
         cl = self.client
         r = await cl.post("/api/publish", json=market())
