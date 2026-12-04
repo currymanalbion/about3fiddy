@@ -26,12 +26,12 @@ ANA = {"user_id": 1, "username": "ana_user", "display": "Ana"}
 def market(sale=0, ends=None, captured=None):
     now = datetime.now(timezone.utc).timestamp()
     return {"type": "desync-market", "version": 1, "publishedAt": now, "tabs": [
-        {"tabId": TAB1, "name": "SALE 1", "salePct": sale, "saleEnds": ends, "capturedAt": captured or now - 60, "items": [
+        {"tabId": TAB1, "name": "SALE 1", "place": "Hideout", "salePct": sale, "saleEnds": ends, "capturedAt": captured or now - 60, "items": [
             {"slot": 0, "index": 9001, "uniqueName": "T6_2H_BOW@2", "name": "Master's Bow", "type": "Weapons", "sub": "Bow",
              "tier": 6, "enchant": 2, "quality": 2, "qty": 1, "est": 327612.4, "crafter": "Mahdi"},
             {"slot": 1, "index": 9002, "uniqueName": "T6_2H_CROSSBOW", "name": "Master's Crossbow", "type": "Weapons",
              "sub": "Crossbow", "tier": 6, "enchant": 0, "quality": 1, "qty": 2, "est": 46117, "crafter": ""}]},
-        {"tabId": TAB2, "name": "SALE 3", "salePct": 0, "saleEnds": None, "capturedAt": now - 60, "items": [
+        {"tabId": TAB2, "name": "SALE 3", "place": "Thetford", "salePct": 0, "saleEnds": None, "capturedAt": now - 60, "items": [
             {"slot": 4, "index": 253, "uniqueName": "QUESTITEM_TOKEN_AVALON", "name": "Avalonian Energy", "type": "Materials",
              "sub": "Tokens", "tier": 6, "enchant": 0, "quality": 0, "qty": 999, "est": 7099.33, "crafter": ""},
             {"slot": 5, "index": 1, "uniqueName": "T1_MEAL_SOUP", "name": "Carrot Soup", "type": "Food", "sub": "Soup",
@@ -69,6 +69,9 @@ class PureRules(unittest.TestCase):
 
     def test_publish_checks(self):
         self.assertEqual(len(core.clean_market(market())), 2)
+        no_place = market()
+        del no_place["tabs"][0]["place"]                                  # older dashboards send no place
+        self.assertEqual(core.clean_market(no_place)[0]["place"], "Guild bank")
         for bad in ({"type": "x"}, {**market(), "tabs": [{**market()["tabs"][0], "tabId": "nothex"}]},
                     {**market(), "tabs": [{**market()["tabs"][0], "salePct": 95}]},
                     {**market(), "tabs": [{**market()["tabs"][0], "items": [{"slot": 0, "index": 1, "est": -1}]}]},
@@ -123,6 +126,10 @@ class SoldPost(unittest.IsolatedAsyncioTestCase):
         self.assertIn("in game", {x.name: x.value for x in held.fields}["Paid"])
         gone = market_discord.order_embed([self.order(status="cancelled", closed_by_name="hold expired")])
         self.assertIn("didn't arrive in time", {x.name: x.value for x in gone.fields}["Status"])
+
+    async def test_post_names_the_place(self):
+        e = market_discord.order_embed([self.order(place="Hideout")])
+        self.assertIn("**Hideout · SALE 1 · Row 1, Column 1** — 1 × Master's Bow", e.description)
 
     async def test_cart_post(self):
         lines = [self.order(cart_id=7),
@@ -181,6 +188,7 @@ class MarketDatabase(unittest.IsolatedAsyncioTestCase):
         its = await self.items()
         bow = its[core.listing_key(TAB1, 0, 9001, 2)]
         self.assertEqual((bow["unit"], bow["full"], bow["salePct"]), (246000, 328000, 25))   # 245,709 -> 246k
+        self.assertEqual((bow["place"], its[core.listing_key(TAB2, 5, 1, 0)]["place"]), ("Hideout", "Thetford"))
         self.assertNotIn("crafter", bow)   # crafter names are not shown in the shop (sent as "Mahdi")
         soup = its[core.listing_key(TAB2, 5, 1, 0)]
         self.assertEqual((soup["unit"], soup["salePct"], soup["qty"]), (313, 0, 50))
@@ -309,7 +317,7 @@ class MarketDatabase(unittest.IsolatedAsyncioTestCase):
             b = await self.ledger.breakdown(c, 1)
             got = await core.cart_lines(c, cart)
         self.assertEqual(b["balance"], 400000 - 328939)
-        self.assertEqual([l["tab_name"] for l in got], ["SALE 1", "SALE 3"])          # pick-up order: tab, then slot
+        self.assertEqual([(l["place"], l["tab_name"]) for l in got], [("Hideout", "SALE 1"), ("Thetford", "SALE 3")])   # pick-up order
         # the bow wasn't in the bank: refund just that line, then deliver the rest
         done, got = await self.cart_op(core.refund_lines, cart, [got[0]["id"]])
         self.assertEqual([(l["name"], l["status"]) for l in got], [("Master's Bow", "refunded"), ("Carrot Soup", "paid")])
@@ -343,9 +351,13 @@ class MarketDatabase(unittest.IsolatedAsyncioTestCase):
     async def test_two_buyers_cant_both_get_the_last_item(self):
         await self.pub(market())
         bow = core.listing_key(TAB1, 0, 9001, 2)
-        bob = {"user_id": 2, "username": "bob", "display": "Bob"}
-        res = await asyncio.gather(self.buy(bow, 1, 328000, "silver"), self.buy(bow, 1, 328000, "silver", bob), return_exceptions=True)
-        self.assertEqual(sorted(type(r).__name__ for r in res), ["BuyError", "dict"])
+        buyers = [{"user_id": 2 + i, "username": f"b{i}", "display": f"B{i}"} for i in range(5)]
+        res = await asyncio.gather(*(self.buy(bow, 1, 328000, "silver", b) for b in buyers), return_exceptions=True)
+        self.assertEqual(sorted(type(r).__name__ for r in res), ["BuyError"] * 4 + ["dict"])   # exactly one gets it
+        xbow = core.listing_key(TAB1, 1, 9002, 1)                       # 2 left; two carts of 2 at once -> one wins
+        res = await asyncio.gather(*(self.checkout([{"key": xbow, "qty": 2, "unit": 46000}], "silver", b) for b in buyers[:2]),
+                                   return_exceptions=True)
+        self.assertEqual(sorted(type(r).__name__ for r in res), ["BuyError", "list"])
 
     async def test_sign_in(self):
         async with self.pool.acquire() as c:
@@ -468,7 +480,8 @@ class MarketWebsite(unittest.IsolatedAsyncioTestCase):
         j = await r.json()
         self.assertEqual((r.status, j["total"], len(j["orders"])), (200, 2 * 35000 + 3 * 313, 2))
         self.assertEqual({o["cart"] for o in j["orders"]}, {j["cart"]})
-        self.assertEqual(j["orders"][0]["where"], "Row 1, Column 2")
+        self.assertEqual((j["orders"][0]["where"], j["orders"][0]["place"]), ("Row 1, Column 2", "Hideout"))
+        self.assertEqual({t["place"] for t in data["tabs"]}, {"Hideout", "Thetford"})
         self.assertEqual(len(self.posted), 3)                          # one post per cart
         self.assertEqual(len(self.posted[-1]), 2)
         orders = (await (await cl.get("/api/orders")).json())["orders"]

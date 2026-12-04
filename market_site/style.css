@@ -81,6 +81,7 @@ main { padding: 12px 20px 40px; max-width: 1400px; margin: 0 auto; }
 .badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px; background: var(--accent); color: var(--bg); font-size: 12px; font-weight: 700; text-align: center; }
 .badge[hidden] { display: none; }
 .incart { color: var(--accent); }
+.where { color: var(--text); font-weight: 600; }
 .warn { display: block; color: var(--gold); font-size: 13px; }
 .big { font-size: 18px; }
 .cartlist { background: var(--card); border: 1px solid var(--line); border-radius: 12px; }

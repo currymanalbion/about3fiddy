@@ -10,7 +10,8 @@ Flow
   3. Buying: the member fills a cart (up to CART_MAX lines) and checks out once. The whole cart is paid one way: with balance (payable first, then PVE pending, then PVP pending: ledger.debit) when it covers the price,
      otherwise "Pay with silver": the item is held (MARKET_HOLD_HOURS, default 24) until an MR presses Silver received
      or Cancel. Balance and silver are never mixed in one order.
-  4. Every checkout (cart) is ONE post in "Market Items Sold": each item with its tab and **Row, Column** in the guild bank
+  4. Every checkout (cart) is ONE post in "Market Items Sold": each item with where the bank is (the tab's place: Hideout,
+     Thetford, ... as set on the dashboard), its tab and **Row, Column** in the guild bank
      (GRID_COLUMNS per row, slot 0 = Row 1, Column 1), Delivered for the whole cart, and Refund - item not available that
      lets the MR pick which items weren't there (only for carts paid with balance: a refund puts back exactly what that
      item took, payable as payable and pending as pending).
@@ -169,7 +170,7 @@ def clean_market(d):
         cap = t.get("capturedAt")
         cap = datetime.fromtimestamp(cap, timezone.utc) if isinstance(cap, (int, float)) and not isinstance(cap, bool) and 0 < cap < 4e9 \
             else datetime.now(timezone.utc)
-        out.append({"tabId": tid, "name": _text(t.get("name"), 60) or "Tab", "salePct": _int(t.get("salePct", 0) or 0, 0, MAX_SALE_PCT, "sale %"),
+        out.append({"tabId": tid, "name": _text(t.get("name"), 60) or "Tab", "place": _text(t.get("place"), 40) or "Guild bank", "salePct": _int(t.get("salePct", 0) or 0, 0, MAX_SALE_PCT, "sale %"),
                     "saleEnds": ends, "capturedAt": cap, "items": clean})
     return out
 
@@ -214,6 +215,8 @@ async def ensure_schema(conn):
     await conn.execute("CREATE INDEX IF NOT EXISTS market_orders_message ON market_orders (message_id)")
     await conn.execute("ALTER TABLE market_orders ADD COLUMN IF NOT EXISTS cart_id BIGINT")
     await conn.execute("CREATE INDEX IF NOT EXISTS market_orders_cart ON market_orders (cart_id)")
+    await conn.execute("ALTER TABLE market_tabs ADD COLUMN IF NOT EXISTS place TEXT")      # where the guild bank is: Hideout, Thetford, ...
+    await conn.execute("ALTER TABLE market_orders ADD COLUMN IF NOT EXISTS place TEXT")
 
 
 # ---------------------------------------------------------------- accounts and sign-in
@@ -293,8 +296,8 @@ async def publish(conn, data):
     await conn.execute("DELETE FROM market_tabs")
     n = 0
     for t in tabs:
-        await conn.execute("INSERT INTO market_tabs (tab_id, name, sale_pct, sale_ends, captured_at, published_at) VALUES ($1,$2,$3,$4,$5,$6)",
-                           t["tabId"], t["name"], t["salePct"], t["saleEnds"], t["capturedAt"], now)
+        await conn.execute("""INSERT INTO market_tabs (tab_id, name, sale_pct, sale_ends, captured_at, published_at, place)
+                              VALUES ($1,$2,$3,$4,$5,$6,$7)""", t["tabId"], t["name"], t["salePct"], t["saleEnds"], t["capturedAt"], now, t["place"])
         rows = [(listing_key(t["tabId"], i["slot"], i["index"], i["quality"]), t["tabId"], i["slot"], i["index"], i["unique"], i["name"],
                  i["type"], i["sub"], i["tier"], i["enchant"], i["quality"], i["qty"], i["est"], None) for i in t["items"]]
         await conn.executemany("""INSERT INTO market_listings (key, tab_id, slot, item_index, unique_name, name, type, sub, tier, enchant,
@@ -309,17 +312,17 @@ AVAILABLE_SQL = """
 
 
 async def listings(conn, now=None):
-    """Everything buyable now: [{key, tabId, tabName, slot, uniqueName, name, type, sub, tier, enchant, quality, qty, unit,
+    """Everything buyable now: [{key, tabId, tabName, place, slot, uniqueName, name, type, sub, tier, enchant, quality, qty, unit,
     full, salePct, saleEnds}] (qty = what is left)."""
-    rows = await conn.fetch(f"""SELECT l.*, t.name AS tab_name, t.sale_pct, t.sale_ends, {AVAILABLE_SQL} AS left_qty
+    rows = await conn.fetch(f"""SELECT l.*, t.name AS tab_name, COALESCE(t.place, 'Guild bank') AS place, t.sale_pct, t.sale_ends, {AVAILABLE_SQL} AS left_qty
                                 FROM market_listings l JOIN market_tabs t ON t.tab_id = l.tab_id
-                                ORDER BY t.name, l.slot""")
+                                ORDER BY place, t.name, l.slot""")
     out = []
     for r in rows:
         if r["left_qty"] <= 0:
             continue
         pct = sale_now(r["sale_pct"], r["sale_ends"], now)
-        out.append({"key": r["key"], "tabId": r["tab_id"], "tabName": r["tab_name"], "slot": r["slot"], "uniqueName": r["unique_name"],
+        out.append({"key": r["key"], "tabId": r["tab_id"], "tabName": r["tab_name"], "place": r["place"], "slot": r["slot"], "uniqueName": r["unique_name"],
                     "name": r["name"], "type": r["type"], "sub": r["sub"], "tier": r["tier"], "enchant": r["enchant"],
                     "quality": r["quality"], "qty": r["left_qty"], "unit": unit_price(r["est"], pct), "full": unit_price(r["est"], 0),
                     "salePct": pct, "saleEnds": r["sale_ends"].isoformat() if pct and r["sale_ends"] else None})
@@ -339,9 +342,13 @@ async def _quote(conn, key, qty, unit_seen):
         qty = _int(qty, 1, 100_000, "quantity")
     except ValueError:
         raise BuyError("Pick a quantity", key=key)
-    row = await conn.fetchrow(f"""SELECT l.*, t.name AS tab_name, t.sale_pct, t.sale_ends, {AVAILABLE_SQL} AS left_qty
+    # Lock the listing FIRST, then count what's left in a NEW statement: under READ COMMITTED a statement keeps the snapshot
+    # it started with, so counting in the locking statement would miss an order committed while we waited for the lock
+    # (two buyers could both get the last item).
+    await conn.execute("SELECT 1 FROM market_listings WHERE key = $1 FOR UPDATE", key)
+    row = await conn.fetchrow(f"""SELECT l.*, t.name AS tab_name, COALESCE(t.place, 'Guild bank') AS place, t.sale_pct, t.sale_ends, {AVAILABLE_SQL} AS left_qty
                                   FROM market_listings l JOIN market_tabs t ON t.tab_id = l.tab_id
-                                  WHERE l.key = $1 FOR UPDATE OF l""", key)
+                                  WHERE l.key = $1""", key)
     if not row or row["left_qty"] <= 0:
         raise BuyError(f"{row['name'] + ': s' if row else 'S'}omeone else just bought this item.", 409, key=key, left=0)
     if qty > row["left_qty"]:
@@ -376,11 +383,11 @@ async def buy(conn, user, key, qty, unit_seen, pay, hold_hours=24, cart_id=None)
         status, hold = "held", datetime.now(timezone.utc) + timedelta(hours=hold_hours)
     order = await conn.fetchrow("""
         INSERT INTO market_orders (user_id, username, listing_key, tab_id, tab_name, slot, unique_name, name, tier, enchant, quality,
-            qty, unit_price, total, full_unit, sale_pct, pay, taken_payable, taken_pve, taken_pvp, status, hold_until, cart_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING *""",
+            qty, unit_price, total, full_unit, sale_pct, pay, taken_payable, taken_pve, taken_pvp, status, hold_until, cart_id, place)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING *""",
         uid, name, key, row["tab_id"], row["tab_name"], row["slot"], row["unique_name"], row["name"], row["tier"], row["enchant"],
         row["quality"], qty, unit, total, unit_price(row["est"], 0), pct, pay, taken["payable"], taken["pve"], taken["pvp"], status, hold,
-        cart_id)
+        cart_id, row["place"])
     if cart_id is None:
         order = await conn.fetchrow("UPDATE market_orders SET cart_id = id WHERE id = $1 RETURNING *", order["id"])
     return dict(order)
@@ -493,13 +500,13 @@ async def refund(conn, order_id, actor):
 
 async def cart_lines(conn, cart_id, lock=False):
     """Every line of a cart, in pick-up order (tab, then slot)."""
-    rows = await conn.fetch("SELECT * FROM market_orders WHERE COALESCE(cart_id, id) = $1 ORDER BY tab_name, slot, id"
+    rows = await conn.fetch("SELECT * FROM market_orders WHERE COALESCE(cart_id, id) = $1 ORDER BY place, tab_name, slot, id"
                             + (" FOR UPDATE" if lock else ""), cart_id)
     return [dict(r) for r in rows]
 
 
 async def cart_by_message(conn, message_id):
-    rows = await conn.fetch("SELECT * FROM market_orders WHERE message_id = $1 ORDER BY tab_name, slot, id", message_id)
+    rows = await conn.fetch("SELECT * FROM market_orders WHERE message_id = $1 ORDER BY place, tab_name, slot, id", message_id)
     return [dict(r) for r in rows]
 
 

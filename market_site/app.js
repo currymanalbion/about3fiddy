@@ -9,7 +9,7 @@
   const QN = ['', 'Normal', 'Good', 'Outstanding', 'Excellent', 'Masterpiece'];
   const PAGE = 120;
   const CART_MAX = 25;
-  const S = { items: [], me: null, cart: [], view: 'shop', checkout: null, holdHours: 24, f: { q: '', type: 'All', sub: new Set(), tier: new Set(), ench: new Set(), qual: new Set(), tab: new Set(), sale: false, sort: 'pa' }, shown: PAGE };
+  const S = { items: [], me: null, cart: [], view: 'shop', checkout: null, holdHours: 24, f: { q: '', type: 'All', sub: new Set(), tier: new Set(), ench: new Set(), qual: new Set(), place: new Set(), tab: new Set(), sale: false, sort: 'pa' }, shown: PAGE };
 
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const k = n => (n >= 1e6 ? (n / 1e6).toFixed(2).replace(/\.?0+$/, '') + 'm' : n >= 1000 ? (n / 1000).toFixed(n % 1000 ? 1 : 0).replace(/\.0$/, '') + 'k' : String(n));
@@ -48,7 +48,7 @@
   const noQuality = t => ['Potions', 'Food', 'Materials', 'Artifacts', 'Farming', 'Furniture', 'Other'].includes(t);
 
   function hay(it) {
-    return `${it.name} ${it.tier}.${it.enchant} t${it.tier} ${it.type} ${it.sub} ${QN[it.quality] || ''} ${it.tabName}`.toLowerCase();
+    return `${it.name} ${it.tier}.${it.enchant} t${it.tier} ${it.type} ${it.sub} ${QN[it.quality] || ''} ${it.place} ${it.tabName}`.toLowerCase();
   }
 
   function filtered() {
@@ -56,7 +56,7 @@
     const r = S.items.filter(it => (!words.length || words.every(w => it._h.includes(w)))
       && (f.type === 'All' || it.type === f.type) && (!f.sub.size || f.sub.has(it.sub))
       && (!f.tier.size || f.tier.has(it.tier)) && (!f.ench.size || f.ench.has(it.enchant))
-      && (!f.qual.size || f.qual.has(it.quality)) && (!f.tab.size || f.tab.has(it.tabName)) && (!f.sale || it.salePct > 0));
+      && (!f.qual.size || f.qual.has(it.quality)) && (!f.place.size || f.place.has(it.place)) && (!f.tab.size || f.tab.has(it.tabName)) && (!f.sale || it.salePct > 0));
     const by = { pa: (a, b) => a.unit - b.unit, pd: (a, b) => b.unit - a.unit, t: (a, b) => (b.tier + b.enchant / 10) - (a.tier + a.enchant / 10) || b.unit - a.unit,
       n: (a, b) => a.name.localeCompare(b.name), s: (a, b) => b.salePct - a.salePct || a.unit - b.unit }[f.sort];
     return r.sort(by);
@@ -75,7 +75,10 @@
     chips($('f-ench'), [0, 1, 2, 3, 4], v => '.' + v, v => f.ench.has(v), v => tg(f.ench, v));
     $('f-qrow').hidden = noQuality(f.type);
     chips($('f-qual'), [1, 2, 3, 4, 5], v => QN[v], v => f.qual.has(v), v => tg(f.qual, v));
-    const tabs = [...new Set(S.items.map(i => i.tabName))].sort();
+    const places = [...new Set(S.items.map(i => i.place))].sort();
+    $('f-placerow').hidden = places.length < 2 && !f.place.size;     // one location only: nothing to pick
+    chips($('f-place'), places, v => v, v => f.place.has(v), v => tg(f.place, v));
+    const tabs = [...new Set(S.items.filter(i => !f.place.size || f.place.has(i.place)).map(i => i.tabName))].sort();
     chips($('f-tab'), tabs, v => v, v => f.tab.has(v), v => tg(f.tab, v));
   }
 
@@ -91,6 +94,7 @@
         ${it.salePct ? `<span class="off">-${it.salePct}%</span>` : ''}</div>
       <h3>${esc(it.name)}</h3>
       <p class="meta">${esc(it.sub)}${it.quality ? ' · ' + QN[it.quality] : ''}</p>
+      <p class="meta where">📍 ${esc(it.place)}</p>
       <p class="meta">${esc(it.tabName)}${it.qty > 1 ? ` · ${k(it.unit)} each` : ''}${it.saleEnds ? ` · sale ends ${esc(it.saleEnds)}` : ''}</p>
       <p class="price">${it.salePct ? `<s>${k(it.full)}</s> ` : ''}<b class="tot">${k(it.unit)}</b></p>
       <div class="row buyrow">${qtyCtl}<button class="add primary" type="button">${inCart(it.key) ? 'Update cart' : 'Add to cart'}</button></div>
@@ -177,7 +181,7 @@
       <div class="cline" data-key="${esc(l.key)}">
         <div class="pic small q${it.quality}"><img alt="" src="${pic(it)}"></div>
         <div class="cinfo"><b>${esc(it.name)}</b>
-          <span class="meta">${it.tier ? `${it.tier}.${it.enchant} · ` : ''}${it.quality ? QN[it.quality] + ' · ' : ''}${esc(it.tabName)} · ${full(it.unit)} each${it.salePct ? ` (-${it.salePct}%)` : ''}</span>
+          <span class="meta">${it.tier ? `${it.tier}.${it.enchant} · ` : ''}${it.quality ? QN[it.quality] + ' · ' : ''}📍 ${esc(it.place)} · ${esc(it.tabName)} · ${full(it.unit)} each${it.salePct ? ` (-${it.salePct}%)` : ''}</span>
           ${note ? `<span class="warn">${esc(note)}</span>` : ''}<span class="err"></span></div>
         <div class="cqty"><input class="cq" type="number" min="1" max="${it.qty}" step="1" value="${l.qty}" aria-label="Quantity"><span class="meta">of ${it.qty}</span></div>
         <div class="ctot">${full(it.unit * l.qty)}</div>
@@ -246,7 +250,7 @@
   async function loadOrders() {
     const { orders } = await api('/api/orders');
     $('orders').innerHTML = orders.length ? `<table class="orders"><thead><tr><th>Order</th><th>Item</th><th class="num">Paid</th><th>How</th><th>Status</th><th>When</th></tr></thead><tbody>${orders.map(o => `
-      <tr><td>#${o.cart}</td><td>${o.qty} × ${esc(o.name)}${o.quality ? ` <span class="muted">${QN[o.quality]}</span>` : ''}</td>
+      <tr><td>#${o.cart}</td><td>${o.qty} × ${esc(o.name)}${o.quality ? ` <span class="muted">${QN[o.quality]}</span>` : ''}<br><span class="muted">📍 ${esc(o.place)}</span></td>
       <td class="num">${full(o.total)}${o.salePct ? ` <span class="muted">(-${o.salePct}%)</span>` : ''}</td><td>${o.pay === 'silver' ? 'Silver' : 'Balance'}</td>
       <td class="st-${o.status}">${STATUS[o.status]}${o.status === 'held' && o.holdUntil ? ` until ${new Date(o.holdUntil).toLocaleString()}` : ''}</td>
       <td>${new Date(o.createdAt).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">No orders yet.</p>';
@@ -269,7 +273,7 @@
   $('q').addEventListener('input', e => { S.f.q = e.target.value; S.shown = PAGE; render(); });
   $('sort').addEventListener('change', e => { S.f.sort = e.target.value; render(); });
   $('clear').addEventListener('click', () => {
-    Object.assign(S.f, { q: '', type: 'All', sale: false }); ['sub', 'tier', 'ench', 'qual', 'tab'].forEach(x => S.f[x].clear());
+    Object.assign(S.f, { q: '', type: 'All', sale: false }); ['sub', 'tier', 'ench', 'qual', 'place', 'tab'].forEach(x => S.f[x].clear());
     $('q').value = ''; S.shown = PAGE; render();
   });
   $('more').addEventListener('click', () => { S.shown += PAGE; render(); });

@@ -189,8 +189,8 @@ def make_app(ctx: Ctx) -> web.Application:
         await need_user(request)
         async with ctx.get_pool().acquire() as conn:
             its = await core.listings(conn)
-            tabs = await conn.fetch("SELECT tab_id, name, published_at FROM market_tabs ORDER BY name")
-        return _json({"items": its, "tabs": [{"id": t["tab_id"], "name": t["name"]} for t in tabs],
+            tabs = await conn.fetch("SELECT tab_id, name, COALESCE(place, 'Guild bank') AS place, published_at FROM market_tabs ORDER BY place, name")
+        return _json({"items": its, "tabs": [{"id": t["tab_id"], "name": t["name"], "place": t["place"]} for t in tabs],
                       "publishedAt": max((t["published_at"] for t in tabs), default=None)})
 
     async def place(user, lines, pay):
@@ -264,7 +264,7 @@ def make_app(ctx: Ctx) -> web.Application:
 def public_order(o):
     return {"id": o["id"], "cart": core.cart_of(o), "name": o["name"], "uniqueName": o["unique_name"], "quality": o["quality"], "qty": o["qty"],
             "unit": o["unit_price"], "total": o["total"], "salePct": o["sale_pct"], "pay": o["pay"], "status": o["status"],
-            "tabName": o["tab_name"], "slot": o["slot"], "where": core.location(o["slot"]) if o["slot"] is not None else None, "createdAt": o["created_at"], "holdUntil": o["hold_until"],
+            "tabName": o["tab_name"], "place": o.get("place") or "Guild bank", "slot": o["slot"], "where": core.location(o["slot"]) if o["slot"] is not None else None, "createdAt": o["created_at"], "holdUntil": o["hold_until"],
             "closedAt": o["closed_at"]}
 
 

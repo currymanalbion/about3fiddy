@@ -54,9 +54,10 @@ def item_text(o):
 
 
 def where(o):
-    """Bold pick-up spot: **SALE 1 · Row 3, Column 2**."""
+    """Bold pick-up spot: **Hideout · SALE 1 · Row 3, Column 2** (place = where that guild bank is)."""
     spot = core.location(o["slot"]) if o.get("slot") is not None else "?"
-    return f"**{o.get('tab_name') or '?'} · {spot}**"
+    place = f"{o['place']} · " if o.get("place") else ""
+    return f"**{place}{o.get('tab_name') or '?'} · {spot}**"
 
 
 def cart_items_text(lines):
@@ -320,7 +321,7 @@ class RefundPick(discord.ui.View):
     def __init__(self, cart, lines, post_id):
         super().__init__(timeout=180)
         self.cart, self.post_id, self.ids = cart, post_id, []
-        opts = [discord.SelectOption(label=f"{l['tab_name']} · {core.location(l['slot'])}"[:100],
+        opts = [discord.SelectOption(label=f"{l['place'] + ' · ' if l.get('place') else ''}{l['tab_name']} · {core.location(l['slot'])}"[:100],
                                      description=f"{item_text(l)} — {money(l['total'])}"[:100], value=str(l["id"])) for l in lines]
         sel = discord.ui.Select(placeholder="Which items weren't available?", min_values=1, max_values=len(opts), options=opts)
         sel.callback = self.picked
@@ -364,7 +365,7 @@ async def _ask_refund(interaction):
     if len(can) == 1:
         l = can[0]
         await interaction.followup.send(f"Refund **{money(l['total'])}** silver to **{l['username']}** for {item_text(l)} "
-                                        f"({l['tab_name']} · {core.location(l['slot'])}, not available)?",
+                                        f"({l['place'] + ' · ' if l.get('place') else ''}{l['tab_name']} · {core.location(l['slot'])}, not available)?",
                                         view=RefundConfirm(cart, l["id"], interaction.message.id), ephemeral=True)
         return
     await interaction.followup.send(f"Order #{cart}: pick the items that weren't in the bank. Only those are refunded to **{can[0]['username']}**.",
