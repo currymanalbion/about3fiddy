@@ -11,6 +11,7 @@ import traceback
 from datetime import datetime, timezone
 
 import dashboard_splits  # loot splits sent by the Desync Management Dashboard (see README)
+import market_discord    # Guild Marketplace: /market, the shop website, Market Items Sold (see README)
 import ledger            # every balance change: balance, PVE / PVP pending, history (see README)
 
 # Bot setup
@@ -53,6 +54,9 @@ async def on_ready():
 
     # Dashboard splits: its tables, the Confirm / Cancel / Undo buttons and the webhook message listener
     await dashboard_splits.setup(bot, lambda: db_pool, has_economy_permission, nickname, request_report)
+
+    # Guild Marketplace: its tables, /market, the order buttons and (with MARKET_SITE_URL) the shop website
+    await market_discord.setup(bot, lambda: db_pool, has_economy_permission, nickname, request_report)
 
     try:
         synced = await bot.tree.sync()

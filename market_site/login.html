@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Desync market · sign in</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <h1>Desync market</h1>
+    <p class="muted" id="expired" hidden>That sign-in link was already used or has expired. Type <b>/market</b> in Discord for a new one.</p>
+    <p>The easiest way in: type <b>/market</b> in the Desync Discord and press <b>Open the market</b>.</p>
+    <form id="login-form" novalidate>
+      <label>Discord username<input id="name" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="your_discord_name"></label>
+      <label>Password from /market<input id="password" type="password" autocomplete="current-password" placeholder="amber-wolf-river-42"></label>
+      <p class="error" id="error" role="alert"></p>
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+  </main>
+  <script src="/login.js"></script>
+</body>
+</html>

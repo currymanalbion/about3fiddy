@@ -13,6 +13,12 @@ A discord.py bot that keeps each member's silver balance in PostgreSQL, with sla
 | `SPLIT_CHANNEL_ID` | no | Only accept dashboard splits from the webhook in this channel (see below). Unset = any channel the bot can read |
 | `PVE_SPLIT_CHANNEL_ID` | no | The **pve Content → #split** channel: PVE splits from the dashboard get their post + thread here |
 | `PVP_SPLIT_CHANNEL_ID` | no | The **pvp Content → #split** channel: same for PVP splits |
+| `MARKET_SITE_URL` | no | The guild shop's public address (e.g. `https://about3fiddy.up.railway.app`). Unset = no shop website and no `/market` command |
+| `MARKET_SECRET` | with the shop | Shared key the dashboard sends when it publishes (the same value as the dashboard's `MARKET_SECRET`) |
+| `MARKET_SOLD_CHANNEL_ID` | with the shop | The **Market Items Sold** channel: one post per order with its buttons |
+| `MARKET_GUILD_ID` | no | The Desync server's ID (only members may shop). Unset = the bot's first server |
+| `MARKET_HOLD_HOURS` | no | How long an item waits for in-game silver before the order is cancelled (default 24) |
+| `MARKET_PORT` / `PORT`, `MARKET_HOST` | no | Where the website listens (default `PORT`, else 8080; host `::`) |
 | `AVA_SPLIT_CHANNEL_ID` | no | The **AVA (Avalonian dungeons) #split** channel: same for AVA splits. Their silver counts as **PVE pending** (made payable by `/lootsold pve`) |
 
 In the Discord Developer Portal the bot needs the **Server Members** and **Message Content** intents (both already used). Install with `pip install -r requirements.txt` (versions are pinned so a rebuild can't pull a breaking update), run `python main.py`. All commands work in the server only (not in DMs).
@@ -36,6 +42,7 @@ In the Discord Developer Portal the bot needs the **Server Members** and **Messa
 | `/forcebalance` | MR | Refresh the balance report now |
 | `/refreshnames` | MR | Update stored names to current nicknames |
 | `/leftplayers`, `/purgeleft` | MR | List / delete balances of players who left the server |
+| `/market` | members | A one-time sign-in link and a temporary password for the guild shop (private reply + DM). A new `/market` signs out older sessions |
 | `/sync` | MR | Re-sync slash commands |
 
 Mass commands only count users really mentioned in the message text: bots and someone only pinged because the message replies to them are skipped. Bots can't receive silver.
@@ -134,9 +141,34 @@ The bot creates and updates its tables on start (no manual SQL).
 - New tables: `dashboard_splits` (one row per split: the split itself, its newest preview, its post and thread, who confirmed, when, the message with Undo credit; missing columns are added on start) and `dashboard_split_credits` (what each user got from each split, which is how re-sends credit only the difference).
 - Fix (later the same day): **Yes, take it back** now answers Discord before taking the silver back. Discord drops a reply that comes after 3 seconds, and undoing a split with many players took longer: the silver was taken back, but the "↩️ Undid this split" note and the balance report refresh were skipped, and a second press said "Already undone". **Undo credit** answers first too.
 
+## Guild Marketplace (2026-12-04)
+
+The guild sells items from its bank tabs to members for their balance.
+
+1. An officer opens the guild bank tabs in game with the data client running; the Desync dashboard stores them with the game's Est. Market Value.
+2. An admin picks the tabs and sale % on the dashboard's **Guild Market** tab and presses **Publish**. The dashboard POSTs them to `<MARKET_SITE_URL>/api/publish` with `Authorization: Bearer <MARKET_SECRET>`.
+3. A member types `/market`, opens the link (or signs in with name + temporary password) and shops: pictures, search, filters (type, category, tier, enchant, quality, tab, on sale), sorting, any quantity from a stack. Prices are rounded to the nearest 1k. Crafter names are not shown or stored (owner's choice).
+4. **Buy:** paid from payable first, then pending (PVE, then PVP). If the balance is too low the member can **pay in game**: the item is held for `MARKET_HOLD_HOURS` and an MR confirms the silver.
+5. Each order is posted in **Market Items Sold**:
+
+| Order | Buttons |
+|---|---|
+| Paid from balance | **Delivered**, **Refund – item not available** (gives back exactly what was taken, payable / PVE / PVP) |
+| Waiting for in-game silver | **Silver received**, **Cancel order**, Refund (disabled: no balance was taken) |
+| Silver received | **Delivered** |
+| Closed | none |
+
+Stock left = listing quantity − paid / held orders − orders delivered after that tab was read. Only members of the server can use the shop; someone who leaves is signed out (checked every 10 minutes).
+
+**Security:** passwords PBKDF2 (200k), links and sessions stored as hashes, HttpOnly SameSite cookie (Secure on https), POSTs need `X-Market: 1`, strict CSP, sign-in rate limit (10 failures / 15 min per IP and per name).
+
+**Files:** `market_core.py` (rules + database), `market_web.py` (aiohttp website + JSON API; `python market_web.py` runs a local demo on port 8090), `market_discord.py` (`/market`, order posts and buttons, hold expiry every 5 min, starts the website), `market_site/` (pages), `main.py` (calls `market_discord.setup`). New tables: `market_accounts`, `market_links`, `market_sessions`, `market_tabs`, `market_listings`, `market_orders`. Purchases and refunds are in `/history` as "market purchase" / "market refund".
+
+**Railway:** the bot's service needs a public domain for the website (set `MARKET_SITE_URL` to it); the dashboard reaches it over the private network (`MARKET_URL=http://about3fiddy.railway.internal:<port>`).
+
 ## Tests
 
-`tests/`: `test_split_logic.py`, `test_ledger.py` (payable / pending rules; database functions incl. two `/give` at once), `test_commands.py` (the commands with a fake Discord) and `test_dashboard_flow.py` (post + thread, confirm, edited re-send, undo + corrected re-send, replaced preview, reply fallback).
+`tests/`: `test_split_logic.py`, `test_ledger.py` (payable / pending rules; database functions incl. two `/give` at once), `test_commands.py` (the commands with a fake Discord) and `test_dashboard_flow.py` (post + thread, confirm, edited re-send, undo + corrected re-send, replaced preview, reply fallback) and `test_market.py` (Guild Marketplace: sign-in link / password / sessions, publish, stock, buy from payable then pending, held orders, deliver / refund / cancel, hold expiry, the website's routes and security). 50 tests in all.
 
 The database tests need a **throwaway** PostgreSQL (every test wipes it; never the bot's real database):
 ```

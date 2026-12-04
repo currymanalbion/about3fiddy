@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Desync market</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">Desync market</div>
+    <div class="balances">
+      <div class="pill"><span class="muted">Payable</span> <b id="b-pay">–</b></div>
+      <div class="pill"><span class="muted">Pending</span> <b id="b-pen">–</b></div>
+      <div class="who"><span id="who"></span> <button class="link" id="logout">Sign out</button></div>
+    </div>
+  </header>
+
+  <nav class="views" aria-label="Pages">
+    <button class="chip on" data-view="shop">Shop</button>
+    <button class="chip" data-view="orders">My orders</button>
+  </nav>
+
+  <main>
+    <section id="view-shop">
+      <div class="searchbar">
+        <input id="q" type="search" placeholder="Search: heavy crossbow, badon, 6.2, t8 bag…" aria-label="Search items" autocomplete="off">
+        <select id="sort" aria-label="Sort">
+          <option value="pa">Price: low to high</option>
+          <option value="pd">Price: high to low</option>
+          <option value="t">Tier: high first</option>
+          <option value="n">Name</option>
+          <option value="s">Biggest discount</option>
+        </select>
+      </div>
+      <div class="filters">
+        <div class="frow"><span class="flab">Type</span><div id="f-type"></div></div>
+        <div class="frow" id="f-subrow" hidden><span class="flab">Category</span><div id="f-sub"></div></div>
+        <div class="frow"><span class="flab">Tier</span><div id="f-tier"></div></div>
+        <div class="frow"><span class="flab">Enchant</span><div id="f-ench"></div></div>
+        <div class="frow" id="f-qrow"><span class="flab">Quality</span><div id="f-qual"></div></div>
+        <div class="frow"><span class="flab">Tab</span><div id="f-tab"></div></div>
+      </div>
+      <div class="countbar"><span id="count" class="muted"></span><button class="small" id="clear">Clear filters</button></div>
+      <div id="grid" class="grid"></div>
+      <p id="empty" class="muted center" hidden>No items match these filters.</p>
+      <p id="more-wrap" class="center" hidden><button id="more">Show more</button></p>
+    </section>
+
+    <section id="view-orders" hidden>
+      <div id="orders"></div>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>
